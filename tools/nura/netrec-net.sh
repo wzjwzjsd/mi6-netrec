@@ -21,6 +21,10 @@
 # without the file keeps working with /etc/netrec/wpa_supplicant.conf.
 # shellcheck disable=SC1091
 [ -r "$NETREC_ETC/netrec-wifi.sh" ] && . "$NETREC_ETC/netrec-wifi.sh"
+# R19: per-boot SSH login code + dropbear launch (netrec_ssh_start).  Optional:
+# an older image without the file falls back to the R13 pubkey-only start.
+# shellcheck disable=SC1091
+[ -r "$NETREC_ETC/netrec-ssh.sh" ] && . "$NETREC_ETC/netrec-ssh.sh"
 
 RPROC=""
 
@@ -344,6 +348,14 @@ start_wifi() {
 }
 
 start_sshd() {
+    # R19: netrec_ssh_start does everything (per-boot 6-digit code + sha512
+    # hash in /etc/shadow, publish to /cache + status + log, start dropbear
+    # with -R -E -p 22 -p 2222 -P ... and wait for the listeners).
+    if type netrec_ssh_start >/dev/null 2>&1; then
+        netrec_ssh_start
+        return $?
+    fi
+    # Legacy fallback for images built before R19 (pubkey login only).
     stage 7 "dropbear sshd"
     mkdir -p /etc/dropbear /root/.ssh /run
     chmod 700 /etc/dropbear /root/.ssh 2>/dev/null

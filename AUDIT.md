@@ -1,19 +1,23 @@
 # AUDIT — R20 公开导出审计（sanitized snapshot）
 
-> 对象：`mi6-netrec` 公开仓库快照（源仓库 `/home/fri/shouji/mi6_netrec` HEAD `bb7aa6e`）。
-> 方式：`git -C mi6_netrec archive HEAD | tar -x` 只读导出 → 移除/脱敏 → `git init` +
-> **单个 initial commit**（无旧历史）。源仓库的 R19 及之后未提交改动**不在**本快照内。
-> 本文件记录：移除清单、敏感项清理与复查命令、最终规模、构建前置、保留项判断。
+> 对象：`mi6-netrec` 公开仓库快照，共 **2 个 commit**：
+> initial `2849c68` = 源仓库 `bb7aa6e`（R18）；第二个 commit = 源仓库 `af3a85a`
+> （R19：SSH 每次启动随机 6 位登录码 + 并行会话 + `ssh-parallel.sh`），叠加在 initial 之上。
+> 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 两次 commit（无旧历史）。
+> 本文件记录：移除清单、R19 增量脱敏、敏感项清理与复查命令、最终规模、构建前置、保留项判断。
 
 ## English summary
 
-Sanitized public snapshot of the Mi 6 network-recovery project. The export was produced
-with `git archive HEAD` (no working-tree/R19 changes), then all internal evidence notes
+Sanitized public snapshot of the Mi 6 network-recovery project, delivered as two commits:
+the R18 initial snapshot (`bb7aa6e`) and an R19 increment (`af3a85a`, per-boot 6-digit SSH
+login code + parallel sessions). The export was produced with `git archive`, then all internal
+evidence notes
 (`recon/`), large artifacts (`artifacts/`, images, logs, backups), binaries
 (`tools/nura/netrec-gui*`), internal GitHub/SSH setup docs, the internal project plan,
 device-unique identifiers (serial/MAC/SSIDs/host paths/key fingerprints), restore
-checksums and default credentials were removed or replaced. Verification commands and
-their results are listed in §3–§4. The repository is source-only: no recovery images,
+checksums and default credentials were removed or replaced; R19 files were sanitized with
+the same rules (old fixed password hash not published, example code `123456` replaced,
+fake key fixture de-shaped). Verification commands and their results are listed in §3–§4. The repository is source-only: no recovery images,
 no device dumps, no third-party binaries; build inputs (Nura/pmOS APKs, Alpine packages,
 LVGL/fonts/sysroot) must be fetched by the user. License: MIT (generated font data retains
 upstream OFL-1.1 / Apache-2.0 notices).
@@ -22,12 +26,24 @@ upstream OFL-1.1 / Apache-2.0 notices).
 
 | 项 | 值 |
 |---|---|
-| 源仓库 | `mi6_netrec`（私有开发仓库），HEAD `bb7aa6e54d800fee54ae78b345bdef1c0626f454` |
-| 导出命令 | `git -C mi6_netrec archive HEAD \| tar -x -C github-publish/mi6-netrec` |
-| 含入范围 | HEAD 内源码/脚本/文档/GUI 字体生成数据（共 156 个文件中的可公开部分） |
-| 不含 | 工作区未提交改动（R19 SSH 6 位码/并行会话等）、`recon/` 证据簿、`artifacts/` 产物、任何设备镜像/备份/日志/密钥 |
-| 历史 | 新仓库只有 1 个 initial commit，作者 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
-| 导出后源仓库变动 | 源仓库在导出后又提交了 `af3a85a`（R19 SSH 6 位码/并行会话）。按任务边界本快照固定为 `bb7aa6e`，未纳入；如需 R19 需重新导出并重跑本审计 |
+| 源仓库 | `mi6_netrec`（私有开发仓库）；R18 = `bb7aa6e`，R19 = `af3a85a` |
+| 导出命令 | 第一次 `git archive bb7aa6e`；R19 增量 = `git diff bb7aa6e af3a85a` 应用到已脱敏树 + 新文件按同一规则脱敏 |
+| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件 |
+| 不含 | `recon/` 证据簿（含 R19 的 `recon/r19-ssh-notes.md`）、`artifacts/` 产物、任何设备镜像/备份/日志/密钥、`docs/plan.md`、`docs/github-ssh-setup.md`、`tools/github/**` |
+| 历史 | 新仓库 2 个 commit（initial + R19 增量），作者 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
+| 源仓库后续变动 | R19 提交 `af3a85a` 已作为第二个 commit 纳入；此后源仓库无新的工作区改动被导出 |
+
+### 1.1 两个 commit 的组成
+
+| commit | 内容 | 文件数 |
+|---|---|---|
+| initial `2849c68` | 源仓库 `bb7aa6e`（R18）sanitized 导出 | 138 |
+| R19 增量（第二个 commit） | 源仓库 `af3a85a`：5 个新文件 + 5 个修改文件，脱敏后叠加 | +5 → 143 |
+
+R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`、`tools/nura/netrec-net.sh`、
+`tools/nura/gui-netrec-ctl.sh`、`gui/scripts/netrec-ctl.sh`）只含 `netrec-ssh.sh` 安装/挂钩与
+`SSH_CODE=` 状态行，diff 上下文未触及 initial 的脱敏行，直接 `git apply` 后复查通过。
+
 
 ## 2. 移除清单（相对 HEAD 导出）
 
@@ -44,6 +60,22 @@ upstream OFL-1.1 / Apache-2.0 notices).
 | `tools/out/**`、`*.img`、`*.log`、`*.ko*`、`*.bin`、`*.gz`、`*.zip`、`*.tar.*`、`*.b64` 等 | 0 个 | archive 内本来没有；导出后复查确认 0 |
 | 密钥/凭据类：`.pub`、私钥、`authorized_keys`、`known_hosts*`、`*.psk`、PAT/token | 0 个文件 | 磁盘上无实体密钥文件；文字引用改为通用占位/说明 |
 | 备份/分区表/dump | 0 个 | 仅保留代码/文档，无备份镜像与分区表数据 |
+
+### 2.1 R19 增量文件与脱敏
+
+| 文件 | 类型 | 脱敏处理 |
+|---|---|---|
+| `docs/ssh-auth.md` | 新增 | 主机路径→`$HOME/...`；旧固定密码引用→`changeme`；示例 6 位码 `123456`→`314159`；`~/.ssh/id_ed25519_phone`→`~/.ssh/id_ed25519`；设备 IP 末段改为 `.100`；旧固定 shadow hash 改为文字占位 |
+| `tools/nura/netrec-ssh.sh` | 新增 | 历史固定密码注释→`changeme`；无主机路径/密钥/真实码 |
+| `tools/nura/tests/test-ssh.sh` | 新增 | 主机路径→`$HOME/mi6-src`；旧固定 shadow hash→占位；fixture 6 位码/`123456`→`314159`；假公钥 fixture 去掉 key 形状；测试仍 17/17 通过 |
+| `tools/remote/ssh-parallel.sh` | 新增 | `~/.ssh/id_ed25519_phone`→`~/.ssh/id_ed25519`；默认 recovery IP 保留示例 `.240`；无密钥/PAT |
+| `tools/remote/test-ssh-parallel.sh` | 新增 | 无主机路径/真实密钥；假密码常量仅测试用；测试仍 13/13 通过 |
+| `tools/build-nura-recovery.sh` | 修改 | 仅新增 `netrec-ssh.sh` 安装/校验行；原有脱敏（`$HOME/mi6-src`、`changeme`、`MyRouter-*`）保留 |
+| `tools/nura/init`、`tools/nura/netrec-net.sh` | 修改 | 仅新增 R19 启动挂钩（source/调用 `netrec-ssh.sh`），无敏感内容 |
+| `gui/scripts/netrec-ctl.sh`、`tools/nura/gui-netrec-ctl.sh` | 修改 | 仅新增 `ssh_code_read()` 与 `SSH_CODE=` 状态行，无敏感内容 |
+
+> R19 同时新增 `recon/r19-ssh-notes.md`（内部证据簿，含真机码/环境记录），按 `recon/**` 规则**未导出**。
+
 
 ## 3. 敏感项清理映射（逐类）
 
@@ -62,13 +94,16 @@ upstream OFL-1.1 / Apache-2.0 notices).
 | SSH 私钥/公钥文件 | `~/.ssh/id_ed25519_*` | 通用 `~/.ssh/id_ed25519(.pub)` 路径引用；无密钥文件内容 |
 | recovery 兜底密码 | `net…`（构建写死） | `changeme`（文档/脚本默认值统一替换，提示构建时自设） |
 | GUI 测试用示例 PSK | `12345678` | `changeme` |
+| 示例 6 位登录码 | `123456`（文档/测试示例） | `314159`（明确的示例值；R19 实际码每次启动随机生成） |
+| R13 旧固定 shadow hash | `$6$nura13$qX26…`（旧默认口令的 hash） | 删除/替换为占位，不发布任何口令 hash |
+| 测试用假公钥 | `ssh-ed25519 AAAAC3…test@host` | 替换为普通占位字符串（不出现 key 形状） |
 | 设备备份校验和 | stock recovery `8679a2…`、boot `b8129c…`、镜像 md5 等 | stock recovery 校验和替换为 `<stock-recovery-md5>` 等占位；TWRP 官方镜像校验和保留（公开可下载）；其余为公开 ROM/构建产物校验和（见 §6） |
 | 设备唯一材料 | IMEI/MEID、手机号、ADB serial | HEAD 中不存在；复查 0 命中 |
 
 ## 4. 最终规模与文件类型
 
-- 文件数：**138**（`git ls-files | wc -l`，单 commit）
-- 体积：**工作树约 7.6 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 11 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
+- 文件数：**143**（`git ls-files | wc -l`，2 个 commit；initial 138 + R19 新增 5）
+- 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 11 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。
 
@@ -88,6 +123,8 @@ upstream OFL-1.1 / Apache-2.0 notices).
 4. **刷写**：`tools/flash-recovery.sh`、`tools/verify-recovery.sh`、
    `tools/remote/flash-partition.sh` 默认 dry-run；真实写入需显式 `--execute` 且要求
    原分区备份与回读校验。设备侧临时 root 方案（CVE-2019-2215）仅用于自有设备。
+5. **R19 附加（可选）**：主机侧 6 位码/并行会话登录可装 `sshpass`；不装时仍可用公钥
+   （`tools/remote/ssh-parallel.sh --key`），password 模式会明确报错提示。
 
 ## 6. 保留项与判断说明
 
@@ -99,7 +136,7 @@ upstream OFL-1.1 / Apache-2.0 notices).
   涉及设备备份的 recovery 校验和已替换为占位符。
 - **CVE 引用**：文档提及 CVE-2019-2215 等公开漏洞用于自有设备调试与合规研究；
   **不包含** exploit 源码/二进制（`artifacts/rescue/exploit1` 等未发布）。
-- **`docs/` 内部引用**：docs 是 R1–R18 工程笔记，仍会引用 `recon/` 证据簿与本地
+- **`docs/` 内部引用**：docs 是 R1–R19 工程笔记，仍会引用 `recon/` 证据簿与本地
   `artifacts/` 产物；这些材料不发布，README 已说明。保留历史引用便于溯源。
 - **字体数据**：`gui/src/font/*.c` 为 `lv_font_conv` 从 Noto Sans CJK（OFL-1.1）与
   Material Icons（Apache-2.0）生成的 C 数组，随源码提交以保证 GUI 可构建；
@@ -109,10 +146,11 @@ upstream OFL-1.1 / Apache-2.0 notices).
 ## 7. 一键复查（在仓库根目录执行）
 
 ```sh
-# 0) 单 commit、文件清单
-git log --oneline | wc -l          # 期望 1
-git ls-files | wc -l               # 期望 138
-du -sh --exclude=.git .            # 工作树 ~7.6M（HEAD 已含 .git 时约 11M）
+# 0) 两个 commit、文件清单
+git log --oneline | wc -l          # 期望 2（initial 2849c68 + R19 增量）
+git log --format='%h %an <%ae> %s' # 作者均为 mi6-netrec <noreply@example.com>
+git ls-files | wc -l               # 期望 143
+du -sh --exclude=.git .            # 工作树 ~7.7M（含 .git 约 11M）
 
 # 1) 无二进制/镜像/备份/日志/压缩包
 find . -type f -not -path './.git/*' -exec file --brief --mime {} \; | grep -v '^text/' | wc -l   # 0
@@ -127,10 +165,17 @@ grep -rInE --exclude=AUDIT.md --exclude-dir=.git '/home/fri|/run/media/fri|/User
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ImmortalWrt-2\.4G|ImmortalWrt-5G' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ssh-ed25519|BEGIN (OPENSSH|RSA) PRIVATE KEY|ghp_|github_pat_|api[_-]?key' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '8679a275645c|5e394edb17a2|93a1efaf7b2d|e0b1955b3bc2|IMEI|MEID' .
-grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'id_ed25519_phone|SHA256:ZMKh|password .?netrec|密码 .?netrec|arch:8000' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'id_ed25519_phone|SHA256:ZMKh|password .?netrec|密码 .?netrec|arch:8000|nura13 netrec' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '192\.168\.2\.(183|137|121)\b' .
+# 独立 6 位数字口令“123456”按数字边界匹配（排除 0123456789… 之类的假 hash 子串）
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '(^|[^0-9])123456([^0-9]|$)' .   # 0
 
-# 3) 撤销/未跟踪文件（干净仓库）
+# 3) R19 主机单测（不连手机、不碰真实 /etc）
+sh tools/nura/tests/test-ssh.sh          # 期望 17 passed, 0 failed
+bash tools/remote/test-ssh-parallel.sh   # 期望 13 passed, 0 failed
+# 语法：sh -n / bash -n 全部 R19 脚本与修改文件
+
+# 4) 撤销/未跟踪文件（干净仓库）
 git status --short                 # 期望空
 ```
 
@@ -138,6 +183,10 @@ git status --short                 # 期望空
 
 - 本快照按「公开可上传」标准处理；仍建议上传前由用户复核 GitHub 账号/仓库名与
   LICENSE 署名是否符合预期。
+- **R19 增量审计**：旧固定口令 hash 不发布（测试 fixture 改占位）；文档/测试中的示例
+  6 位码改为 `314159`；测试假公钥去掉 key 形状；主机路径与私钥路径按 initial 规则替换。
+  R19 的 6 位码本身是运行时随机生成、仅本次启动有效，仓库中不存在真实码。
 - `docs/` 中保留的公开资料引用（上游项目链接、社区 issue、按机型/SoC 的先例）不涉及
   个人身份信息；引用的私有 IP 与示例密码均为占位值。
-- 若后续从私有仓库重新导出，请重跑 §7 命令并同步更新本文件。
+- 若后续从私有仓库重新导出（或源仓库再前进），请重跑 §7 命令并同步更新本文件；
+  R19 提交 `af3a85a` 之后如有新提交，需重新走隔离/脱敏流程。

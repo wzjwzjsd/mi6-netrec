@@ -69,6 +69,10 @@ fi
 . /etc/netrec/netrec-devs.sh
 # shellcheck disable=SC1091
 . /etc/netrec/netrec-fw.sh
+# R19: per-boot 6-digit SSH login code + /etc/shadow password hash.  Optional:
+# images built before R19 do not ship the file and keep working (pubkey only).
+# shellcheck disable=SC1091
+[ -r /etc/netrec/netrec-ssh.sh ] && . /etc/netrec/netrec-ssh.sh
 
 : >"$LOG"
 : >"$STATUS"
@@ -104,6 +108,16 @@ if [ -n "$CACHE" ]; then
     dump_dmesg
 else
     log "cache: NOT mounted (no ext4 cache partition found) - tmpfs/console log only"
+fi
+
+# R19: generate this boot's SSH login code + root password hash as early as
+# possible, so /cache/nura-ssh-code.txt and the console/log code line exist
+# even if a later boot stage fails.  netrec-net.sh start_sshd calls this again
+# (same /run marker -> same code, no double generation).
+if type netrec_ssh_setup >/dev/null 2>&1; then
+    netrec_ssh_setup || log "sshd: WARN per-boot login code setup failed (pubkey login still works)"
+else
+    log "sshd: netrec-ssh.sh not installed - only authorized_keys login available"
 fi
 
 # --------------------------------------------------------------- devices --
@@ -178,6 +192,13 @@ else
 fi
 
 # ------------------------------------------------------- supervision loop --
+# R19: every stage() call truncates /run/netrec.status, so the SSH_CODE line
+# written before the network bring-up is gone by now.  Re-publish it (cached
+# code only, no regeneration) before entering the steady-state loop.
+if type netrec_ssh_publish >/dev/null 2>&1; then
+    netrec_ssh_publish || log "sshd: WARN could not re-publish SSH_CODE in status"
+fi
+
 # Keep logs/dmesg fresh in /cache, keep sshd alive, refresh status.
 _net_lost=0
 _net_retry_done=0

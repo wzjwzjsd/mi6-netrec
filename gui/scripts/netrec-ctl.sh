@@ -224,6 +224,31 @@ port_listen() { # $1 = port (decimal)
     return 1
 }
 
+# R19: per-boot 6-digit SSH login code, published by /etc/netrec/netrec-ssh.sh.
+# Source of truth is /cache/nura-ssh-code.txt (survives the ramfs /run); the
+# /run marker is the fallback when the cache partition is not mounted.
+ssh_code_read() {
+    for _f in "$(rpath /cache/nura-ssh-code.txt)" "$RUN/netrec.ssh.done"; do
+        [ -r "$_f" ] || continue
+        case "$_f" in
+            */netrec.ssh.done)
+                _c=$(sed -n 's/^SSH_CODE=//p' "$_f" 2>/dev/null | head -n 1 | tr -d ' \r\n')
+                ;;
+            *)
+                _c=$(tr -d ' \t\r\n' <"$_f" 2>/dev/null)
+                ;;
+        esac
+        case "$_c" in
+            [0-9][0-9][0-9][0-9][0-9][0-9])
+                printf '%s' "$_c"
+                return 0
+                ;;
+        esac
+    done
+    printf ''
+    return 0
+}
+
 uptime_s() {
     if [ -r "$(rpath /proc/uptime)" ]; then
         cut -d. -f1 <"$(rpath /proc/uptime)" 2>/dev/null
@@ -285,6 +310,7 @@ cmd_status() {
     printf 'iface=%s\n' "$IFACE"
     printf 'wifi_signal=%s\n' "$_sig"
     printf 'ssh_up=%s\n' "$_ssh"
+    printf 'SSH_CODE=%s\n' "$(ssh_code_read)"
     printf 'adb_up=%s\n' "$_adb"
     printf 'flash_dryrun=%s\n' "$FLASH_DRYRUN"
     printf 'ssh_port=%s\n' "$SSH_PORT"

@@ -4,15 +4,17 @@
 > 开机自建 Wi-Fi + SSH + 触屏 GUI，用户态完全跑在内存里，从 recovery 里就能收日志、
 > 传镜像、dd 写分区、回滚分区。
 
-本仓库是 R20 的 **sanitized 公开导出**（源仓库 HEAD `bb7aa6e` 的只读快照，
-单个 initial commit、不含旧历史），**不含** recovery 镜像成品、设备备份/分区表/dump、
-第三方二进制、密钥、日志与本地路径。移除清单与复查方法见 [AUDIT.md](AUDIT.md)。
+本仓库是 R20 的 **sanitized 公开导出**，分两个 commit、无旧历史：
+initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit 叠加源仓库 `af3a85a`
+（**R19：每次启动随机 6 位 SSH 登录码 + 并行会话 + `ssh-parallel.sh`**）。
+仓库**不含** recovery 镜像成品、设备备份/分区表/dump、第三方二进制、密钥、日志与本地路径；
+移除清单与复查方法见 [AUDIT.md](AUDIT.md)。
 
 **English abstract.** A network-enabled recovery for the Xiaomi Mi 6 (sagit, MSM8998)
 whose USB data port is completely dead (no fastboot/adb, no SD slot). The recovery
 image is a mainline-kernel boot image carrying a minimal Alpine initramfs with
-Wi-Fi, dropbear SSH and an LVGL touch GUI, so the phone can be reflashed and rescued
-over the local network only. This is a sanitized public snapshot (no binaries, no
+Wi-Fi, dropbear SSH (authorized key + a per-boot 6-digit login code) and an LVGL
+touch GUI, so the phone can be reflashed and rescued over the local network only. This is a sanitized public snapshot (no binaries, no
 device dumps, no keys); build inputs such as the distribution kernel/firmware APKs
 and the Alpine packages must be supplied by the user. See [docs/](docs/) for the
 engineering notes and [AUDIT.md](AUDIT.md) for the public-release audit.
@@ -43,10 +45,10 @@ engineering notes and [AUDIT.md](AUDIT.md) for the public-release audit.
 
 Nura 路线镜像约 17 MiB（firmware-free），远小于 64 MiB 的 recovery 槽；启动后：
 modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络在线
-（静态 IP + 默认路由）→ dropbear 监听 22/2222（root 公钥登录）→ 触屏 GUI
+（静态 IP + 默认路由）→ dropbear 监听 22/2222（root 公钥登录 + 每次启动随机 6 位码）→ 触屏 GUI
 （1080×1920，自动解绑 fbcon）→ 150 s 内未联网则看门狗自动清 BCB 回 Android。
 
-## 3. 当前状态（本快照 = 源仓库 HEAD `bb7aa6e`，2026-12-13）
+## 3. 当前状态（R20 导出：R18 `bb7aa6e` + R19 `af3a85a`，2026-12-13）
 
 | 项 | 状态 |
 |---|---|
@@ -54,16 +56,16 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB、主机单测（`tools/nura/selftest-host.sh` 46/46） |
 | 真机启动 | ✅ Nura recovery 在 recovery 槽真实启动；fbcon 自动解绑、触屏（Synaptics S3330）可用 |
 | 网络 | ✅ Wi-Fi 连接成功（开放网络示例配置）、静态 IP 在线、默认路由/DNS 正常 |
-| SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件 |
+| SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件（真机验证） |
+| SSH 6 位码 / 并行会话（R19） | ✅ 每次启动随机 6 位登录码（随机 salt 写 `/etc/shadow`，仅本次启动有效），公钥/密码双通道；dropbear fork-per-connection 支持并行会话，`tools/remote/ssh-parallel.sh` 多目标并发；host 单测 `test-ssh.sh` 17/17、`test-ssh-parallel.sh` 13/13，qemu 内镜像 dropbear 密码认证 E2E 通过 |
 | GUI | ✅ Android 10 / Material Design 2 风格触屏 GUI（诊断/镜像/刷写/回滚/设置等屏，host 截图 + qemu 一致性校验） |
 | 回滚安全网 | ✅ 镜像内看门狗 150 s 未联网自动清 misc BCB → `reboot -f` 回 Android；刷写工具默认 dry-run、写前要求原分区备份 + 回读校验 |
 | 远程刷机端到端 | 🟡 `tools/remote/**` 已就绪（传文件/校验/分区发现/回读/自动回滚，离线自测 54 用例），真实 ROM 全流程刷写在快照时尚未执行 |
 | GUI 刷写页真机联调 | 🟡 部分页面为 host mock/截图验证，真机端到端待继续 |
 
-> 说明：本快照固定为源仓库 `bb7aa6e`（R18 状态）。源仓库在导出之后又提交了
-> `af3a85a`（R19：SSH 6 位随机码、并行会话等），按本次发布任务的边界**未包含**
-> 在本快照中，因此这里的 SSH 是「公钥免密 + 构建时设定的兜底密码」形态；
-> 如需 R19 内容需重新导出并重复本仓库的审计流程。
+> 说明：R19 的 6 位码是**临时便利凭据**（仅局域网、空间 1e6、无速率限制、每次启动即换）；
+> 公钥仍是强通道。镜像构建时写死的兜底密码（示例脚本里为 `changeme`）在 R19 启动时
+> 会被随机码 hash 覆盖。设计细节与主机侧登录用法见 [docs/ssh-auth.md](docs/ssh-auth.md)。
 
 ## 4. 构建前置（全部自备，仓库不附带任何第三方二进制/镜像）
 
@@ -143,6 +145,8 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 ./tools/nura/selftest-host.sh                 # 需要已构建镜像
 ./tools/nura/tests/test-wifi.sh               # Wi-Fi 后端/ctl 协议
 ./tools/remote/selftest.sh                    # 远程刷写工具离线自测（fake 设备）
+./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测
+./tools/remote/test-ssh-parallel.sh           # R19 并行会话工具单测
 ```
 
 ## 6. 刷写与回滚（高风险，先读文档再动手）
@@ -164,6 +168,14 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 回滚与刷写安全红线见 [docs/flash-rollback.md](docs/flash-rollback.md)；
 远程工具链设计见 [docs/recovery-workflow.md](docs/recovery-workflow.md)。
 
+```sh
+# recovery 已联网后的 SSH 用法（公钥，或 R19 每次启动的 6 位登录码）
+ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up|SSH_CODE"'
+./tools/remote/ssh-parallel.sh --cmd 'netrec-ctl status | head -3'   # 多目标并发
+# 6 位码密码登录（主机需 sshpass；码从手机屏幕/日志或 /cache/nura-ssh-code.txt 获取）：
+#   SSHPASS=<code> sshpass -e ssh -o PubkeyAuthentication=no root@192.168.2.240
+```
+
 ## 7. 目录结构
 
 ```
@@ -173,6 +185,7 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 ├── LICENSE                    # MIT
 ├── docs/                      # 设计与工程笔记（已 sanitized）
 │   ├── nura-recovery.md       #   Nura recovery 镜像：组成/构建/真机验证
+│   ├── ssh-auth.md            #   SSH 认证：R19 6 位码/公钥/并行会话
 │   ├── recovery-integration.md#   hybrid 路线与 recovery 集成
 │   ├── recovery-workflow.md   #   远程工具链与端到端流程
 │   ├── flash-rollback.md      #   刷写/回滚安全
@@ -192,8 +205,8 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
     ├── build-nura-recovery.sh # Nura recovery 镜像构建
     ├── bootimg.py, cpio_newc.py, inject-netrec.py, prepare-payload.py
     ├── flash-recovery.sh, verify-recovery.sh, recover-orig.sh, nura-test.sh
-    ├── nura/                  #   镜像内 init 与 netrec-* 脚本、ctl、host 自测
-    └── remote/                #   SSH/HTTP 传输、分区刷写、日志收集、dev loop
+    ├── nura/                  #   镜像内 init 与 netrec-* 脚本（含 netrec-ssh.sh）、ctl、host 自测
+    └── remote/                #   SSH/HTTP 传输、分区刷写、日志收集、dev loop、ssh-parallel
 ```
 
 ## 8. 文档索引
@@ -206,10 +219,11 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
   [docs/modem-chain.md](docs/modem-chain.md)（modem/PIL 启动）
 - GUI： [docs/gui-design.md](docs/gui-design.md)、[docs/wifi-gui.md](docs/wifi-gui.md)、
   [gui/README.md](gui/README.md)
+- SSH： [docs/ssh-auth.md](docs/ssh-auth.md)（R19 6 位随机登录码/公钥/并行会话）
 - 安全与事故： [docs/flash-rollback.md](docs/flash-rollback.md)、
   [docs/incident-wlan-wedge.md](docs/incident-wlan-wedge.md)、[docs/rescue-channel.md](docs/rescue-channel.md)
 
-> `docs/` 是开发过程中的工程笔记（R1–R18），仍会引用未公开的 `recon/` 证据簿和
+> `docs/` 是开发过程中的工程笔记（R1–R19），仍会引用未公开的 `recon/` 证据簿和
 > 本地 `artifacts/` 产物；这些内部材料**不在本仓库发布**，相应引用仅作历史溯源。
 
 ## 9. 已知限制与免责声明
@@ -223,6 +237,8 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
   `tools/nura/etc/netrec/*.conf` 并在构建时提供自己的公钥。
 - 早期 panic 无自动恢复通道（需人工长按电源回 Android）；GUI 部分页面仍以 host
   mock 验证为主；Wi-Fi 大流量稳定性有已知社区报告，首次使用建议小文件。
+- R19 的 6 位登录码强度有限（1e6、dropbear 无速率限制），仅限可信局域网使用；
+  公钥优先，用完回 Android（下次启动码即更换）。
 
 ## 10. 许可证
 

@@ -153,7 +153,7 @@ msg "  out   = $OUT"
 [ -f "$BOOTIMG" ] || die "missing $BOOTIMG"
 [ -d "$NURA_DIR" ] || die "missing $NURA_DIR"
 for f in init netrec-common.sh netrec-devs.sh netrec-fw.sh netrec-net.sh \
-         netrec-wifi.sh netrec-watchdog.sh netrec-ctl check-rootfs.py fw-mdt-audit.py; do
+         netrec-ssh.sh netrec-wifi.sh netrec-watchdog.sh netrec-ctl check-rootfs.py fw-mdt-audit.py; do
     [ -f "$NURA_DIR/$f" ] || die "missing tools/nura/$f"
 done
 for f in etc/netrec/netrec.conf etc/netrec/wpa_supplicant.conf etc/profile; do
@@ -356,7 +356,7 @@ ok "firmware in image: $(du -sb "$ROOT/lib/firmware" | cut -f1) B (modem.mbn NOT
 msg "== step 6/10: install initramfs scripts + config + authorized_keys"
 install -D -m 0755 "$NURA_DIR/init" "$ROOT/init"
 mkdir -p "$ROOT/etc/netrec" "$ROOT/sbin"
-for f in netrec-common.sh netrec-devs.sh netrec-fw.sh netrec-net.sh netrec-wifi.sh netrec-watchdog.sh; do
+for f in netrec-common.sh netrec-devs.sh netrec-fw.sh netrec-net.sh netrec-ssh.sh netrec-wifi.sh netrec-watchdog.sh; do
     install -m 0755 "$NURA_DIR/$f" "$ROOT/etc/netrec/$f"
 done
 install -m 0644 "$NURA_DIR/etc/netrec/netrec.conf" "$ROOT/etc/netrec/netrec.conf"
@@ -447,7 +447,7 @@ for req in ./init ./bin/busybox.static ./bin/sh ./sbin/wpa_supplicant \
            ./lib/modules/6.0.0/modules.dep \
            ./lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin \
            ./etc/netrec/netrec.conf ./etc/netrec/wpa_supplicant.conf \
-           ./etc/netrec/netrec-wifi.sh ./etc/netrec/netrec-watchdog.sh ./sbin/netrec-ctl \
+           ./etc/netrec/netrec-ssh.sh ./etc/netrec/netrec-wifi.sh ./etc/netrec/netrec-watchdog.sh ./sbin/netrec-ctl \
            ./root/.ssh/authorized_keys; do
     grep -qxF "${req#./}" "$WORK/ramdisk-files.txt" \
         || die "ramdisk is missing required file: $req"
