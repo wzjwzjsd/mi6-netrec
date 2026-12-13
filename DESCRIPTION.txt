@@ -1,0 +1,1 @@
+USB-less network recovery for Xiaomi Mi 6 (sagit): Wi-Fi, SSH and touch GUI in an in-RAM Alpine initramfs.

@@ -22,6 +22,9 @@ no device dumps, no third-party binaries; build inputs (Nura/pmOS APKs, Alpine p
 LVGL/fonts/sysroot) must be fetched by the user. License: MIT (generated font data retains
 upstream OFL-1.1 / Apache-2.0 notices).
 
+The README is bilingual: `README.md` is English (default) and `README.zh-CN.md` is the Chinese
+translation.
+
 ## 1. 快照来源与边界
 
 | 项 | 值 |
