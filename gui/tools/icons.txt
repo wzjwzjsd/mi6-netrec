@@ -1,0 +1,45 @@
+# Material icon subset used by the net-recovery GUI.
+#
+#   <ascii>  <material-name>  <codepoint>  [hero]
+#
+# The ASCII character is what the C code writes in a label; gen-fonts.sh
+# remaps the Material Icons codepoint to it (`--range 0xE871=>0x41`), so UI
+# code can use plain "A".."z" literals through the ICON_* macros generated
+# into include/ui_icons.h.  Keep this file and the macros in sync — both are
+# generated from this single source of truth by tools/gen-icons.py.
+#
+# "hero" glyphs are additionally generated at 96 px for the big result icon.
+A dashboard         e871
+B sd_card           e623
+C file_download     e2c4
+D restore           e8b3
+E settings          e8b8
+F network_check     e640
+G wifi              e63e
+H wifi_off          e648
+I check_circle      e86c  hero
+J chevron_right     e5cc
+K refresh           e5d5
+L terminal          eb8e
+M adb               e60e
+N memory            e322
+O phone_android     e324
+P save              e161
+V description       e873
+W warning           e002  hero
+X error             e000  hero
+Z info              e88e  hero
+a power_settings_new e8ac
+b restart_alt       f053
+c backup            e864
+d folder            e2c7
+h radio_button_unchecked e836
+j close             e5cd
+q arrow_back        e5c4
+s check             e5ca
+t sync              e627
+u delete_forever    e92b
+v visibility        e8f4
+w visibility_off    e8f5
+x lock              e897
+y chevron_left      e5cb

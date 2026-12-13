@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------
+# mi6-netrec — 本仓库只提交源码/脚本/文档。
+# 构建产物、本地缓存、第三方下载、设备备份/镜像、密钥与日志一律不入库。
+# ---------------------------------------------------------------------------
+
+# 构建产物与本地临时目录
+artifacts/
+tools/out/
+build/
+gui/build/
+gui/bin/
+gui/vendor/
+gui/tests/.work/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# 镜像/固件/大文件（绝不提交 recovery/备份/分区 dump）
+*.img
+*.gz
+*.tgz
+*.zip
+*.tar
+*.tar.*
+*.ko
+*.ko.xz
+*.bin
+*.mbn
+*.mdt
+*.xz
+*.7z
+*.heic
+*.bmp
+*.log
+
+# 本地缓存/抓取结果
+*.part
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# 凭据与密钥：绝不提交
+*.pub
+id_rsa*
+id_ed25519*
+authorized_keys
+known_hosts*
+*.key
+*.pem
+*.psk
+*.conf.private
+.env

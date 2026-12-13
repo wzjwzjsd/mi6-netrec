@@ -1,0 +1,143 @@
+# AUDIT — R20 公开导出审计（sanitized snapshot）
+
+> 对象：`mi6-netrec` 公开仓库快照（源仓库 `/home/fri/shouji/mi6_netrec` HEAD `bb7aa6e`）。
+> 方式：`git -C mi6_netrec archive HEAD | tar -x` 只读导出 → 移除/脱敏 → `git init` +
+> **单个 initial commit**（无旧历史）。源仓库的 R19 及之后未提交改动**不在**本快照内。
+> 本文件记录：移除清单、敏感项清理与复查命令、最终规模、构建前置、保留项判断。
+
+## English summary
+
+Sanitized public snapshot of the Mi 6 network-recovery project. The export was produced
+with `git archive HEAD` (no working-tree/R19 changes), then all internal evidence notes
+(`recon/`), large artifacts (`artifacts/`, images, logs, backups), binaries
+(`tools/nura/netrec-gui*`), internal GitHub/SSH setup docs, the internal project plan,
+device-unique identifiers (serial/MAC/SSIDs/host paths/key fingerprints), restore
+checksums and default credentials were removed or replaced. Verification commands and
+their results are listed in §3–§4. The repository is source-only: no recovery images,
+no device dumps, no third-party binaries; build inputs (Nura/pmOS APKs, Alpine packages,
+LVGL/fonts/sysroot) must be fetched by the user. License: MIT (generated font data retains
+upstream OFL-1.1 / Apache-2.0 notices).
+
+## 1. 快照来源与边界
+
+| 项 | 值 |
+|---|---|
+| 源仓库 | `mi6_netrec`（私有开发仓库），HEAD `bb7aa6e54d800fee54ae78b345bdef1c0626f454` |
+| 导出命令 | `git -C mi6_netrec archive HEAD \| tar -x -C github-publish/mi6-netrec` |
+| 含入范围 | HEAD 内源码/脚本/文档/GUI 字体生成数据（共 156 个文件中的可公开部分） |
+| 不含 | 工作区未提交改动（R19 SSH 6 位码/并行会话等）、`recon/` 证据簿、`artifacts/` 产物、任何设备镜像/备份/日志/密钥 |
+| 历史 | 新仓库只有 1 个 initial commit，作者 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
+| 导出后源仓库变动 | 源仓库在导出后又提交了 `af3a85a`（R19 SSH 6 位码/并行会话）。按任务边界本快照固定为 `bb7aa6e`，未纳入；如需 R19 需重新导出并重跑本审计 |
+
+## 2. 移除清单（相对 HEAD 导出）
+
+| 路径 | 数量/大小 | 原因 |
+|---|---|---|
+| `recon/**` | 20 文件 / ~340 KB | 内部侦察证据簿：含真实设备 IP/MAC/序列号、主机路径、SSH 公钥指纹、刷机日志等 |
+| `artifacts/**` | 未进入 archive（源仓库根 `.gitignore` 已排除；工作区 1.5 GB） | recovery 镜像成品、GUI 截图、boot/dmesg 日志、探测结果、备份相关、`*.img` |
+| `tools/nura/netrec-gui` | 1.99 MB | aarch64 二进制（GUI 静态可执行文件），改由 `gui/` 源码 + 构建脚本产出 |
+| `tools/nura/netrec-gui-host` | HEAD 中不存在 | host 版重构产物，同属构建输出 |
+| `tools/github/**` | 12.9 KB | 含本机路径/密钥路径的 GitHub 推送脚本 |
+| `docs/github-ssh-setup.md` | 23 KB | 含本机 SSH 配置、公钥指纹、GitHub 账号信息与 authenticated push 细节 |
+| `docs/plan.md` | 9.4 KB | 内部项目计划/任务板：含内部任务 ID、本地仓库路径、凭据吊销说明 |
+| `gui/vendor/**`、`gui/bin/**`、`gui/build/**`、`gui/tools/*.tar.*` | 未进入 archive（`.gitignore` 排除） | 第三方源码/工具链/构建产物（约 57 MB，可由 `fetch-vendor.sh` 重建） |
+| `tools/out/**`、`*.img`、`*.log`、`*.ko*`、`*.bin`、`*.gz`、`*.zip`、`*.tar.*`、`*.b64` 等 | 0 个 | archive 内本来没有；导出后复查确认 0 |
+| 密钥/凭据类：`.pub`、私钥、`authorized_keys`、`known_hosts*`、`*.psk`、PAT/token | 0 个文件 | 磁盘上无实体密钥文件；文字引用改为通用占位/说明 |
+| 备份/分区表/dump | 0 个 | 仅保留代码/文档，无备份镜像与分区表数据 |
+
+## 3. 敏感项清理映射（逐类）
+
+| 类别 | 原值/模式 | 处理后 |
+|---|---|---|
+| 设备序列号 | `3B15AU02…`（另一台手机） | HEAD 中不存在；复查 0 命中 |
+| 手机 Wi-Fi MAC | `ec:d0:9f:…`、`da:c2:e3:…`、`ecd09fb…` | 删除（`<device-mac>`/`<redacted>` 或整行移除） |
+| 手机 IP（Android Wi-Fi adb） | `192.168.2.18x` | `192.168.2.100`（示例值） |
+| 主机 IP / 网关 | `192.168.2.12x` | `192.168.2.10`（示例值）；网关 `192.168.2.1` 保留为示例 |
+| recovery 静态 IP | `192.168.2.240` | **保留为示例值**（文档明示为可改配置，见 §6） |
+| GUI mock 示例 IP | `192.168.2.13x` | `192.168.2.50`（示例值） |
+| 真实 SSID | `ImmortalWrt-<band>`（真实 SSID） | `MyRouter-2.4G` / `MyRouter-5G`（示例值；路由器固件平台名 ImmortalWrt 作为通用开源固件名保留） |
+| 本机绝对路径 | `/home/fri/shouji/...`、`/run/media/fri/...`、`~/shouji/...` | `$HOME/...` 或相对路径；Python 工具改为 `os.path.expanduser('~/...')` / 环境变量 |
+| 主机名 | `arch`（主机名 + `arch:8000`） | 通用 `HOST` / 示例 IP |
+| SSH 公钥指纹 | `SHA256:ZMKh…` | 删除（不保留指纹） |
+| SSH 私钥/公钥文件 | `~/.ssh/id_ed25519_*` | 通用 `~/.ssh/id_ed25519(.pub)` 路径引用；无密钥文件内容 |
+| recovery 兜底密码 | `net…`（构建写死） | `changeme`（文档/脚本默认值统一替换，提示构建时自设） |
+| GUI 测试用示例 PSK | `12345678` | `changeme` |
+| 设备备份校验和 | stock recovery `8679a2…`、boot `b8129c…`、镜像 md5 等 | stock recovery 校验和替换为 `<stock-recovery-md5>` 等占位；TWRP 官方镜像校验和保留（公开可下载）；其余为公开 ROM/构建产物校验和（见 §6） |
+| 设备唯一材料 | IMEI/MEID、手机号、ADB serial | HEAD 中不存在；复查 0 命中 |
+
+## 4. 最终规模与文件类型
+
+- 文件数：**138**（`git ls-files | wc -l`，单 commit）
+- 体积：**工作树约 7.6 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 11 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
+- 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
+  **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。
+
+## 5. 构建前置条件（仓库不含任何第三方二进制/镜像）
+
+1. **Nura recovery 镜像**（`tools/build-nura-recovery.sh`）需要用户自备：
+   Nura/pmOS v26.06 aarch64 的 `linux-postmarketos-qcom-msm8998-6.0-r3.apk`、
+   `firmware-xiaomi-sagit-1-r2.apk`、`pd-mapper-1.1-r0.apk`、
+   `qcom-diag-0_git20250324-r1.apk`、`apk.static`；Alpine v3.24 main/community 包；
+   宿主 `python3/tar/gzip/cpio/depmod/qemu-aarch64-static`（可选 `7z/openssl/ssh-keygen`）。
+   不可复现时自行从上游下载——本仓库不附带任何 APK/内核/固件/镜像。
+2. **推荐设备备份**：stock `recovery.img`/`boot.img`（刷前基线校验、回滚）与
+   `modem.img`（split 固件审计、运行时固件 staging）需从用户自己的设备导出。
+3. **GUI**：host 需要 `gcc + SDL2`；aarch64 需要 `clang + ld.lld + Alpine musl sysroot`；
+   `gui/tools/fetch-vendor.sh` 从上游拉取 LVGL 8.3.11、lv_font_conv、Noto CJK、
+   Material Icons、sysroot（均不入库）。生成字体已提交（见 §6，字体许可证）。
+4. **刷写**：`tools/flash-recovery.sh`、`tools/verify-recovery.sh`、
+   `tools/remote/flash-partition.sh` 默认 dry-run；真实写入需显式 `--execute` 且要求
+   原分区备份与回读校验。设备侧临时 root 方案（CVE-2019-2215）仅用于自有设备。
+
+## 6. 保留项与判断说明
+
+- **示例私有 IP 保留**：`192.168.2.240`（recovery 静态 IP）、`192.168.2.1`（网关）、
+  `192.168.2.55`/`.100`/`.50`/`.10`（示例/测试值）均为 RFC1918 私有地址，不携带
+  设备唯一信息；文档已注明可在 `netrec.conf` 修改。
+- **公开镜像/构建校验和保留**：TWRP 官方镜像 md5/sha256、stock ROM 内核/引导镜像
+  校验和、本地产出镜像 md5 等属于公开固件或构建产物标识，不含设备唯一数据；
+  涉及设备备份的 recovery 校验和已替换为占位符。
+- **CVE 引用**：文档提及 CVE-2019-2215 等公开漏洞用于自有设备调试与合规研究；
+  **不包含** exploit 源码/二进制（`artifacts/rescue/exploit1` 等未发布）。
+- **`docs/` 内部引用**：docs 是 R1–R18 工程笔记，仍会引用 `recon/` 证据簿与本地
+  `artifacts/` 产物；这些材料不发布，README 已说明。保留历史引用便于溯源。
+- **字体数据**：`gui/src/font/*.c` 为 `lv_font_conv` 从 Noto Sans CJK（OFL-1.1）与
+  Material Icons（Apache-2.0）生成的 C 数组，随源码提交以保证 GUI 可构建；
+  许可证说明见 `gui/src/font/README.md` 与 `LICENSE`。
+- **许可证**：项目原创部分 MIT；第三方构建时组件各自遵循上游许可证（不随仓库分发）。
+
+## 7. 一键复查（在仓库根目录执行）
+
+```sh
+# 0) 单 commit、文件清单
+git log --oneline | wc -l          # 期望 1
+git ls-files | wc -l               # 期望 138
+du -sh --exclude=.git .            # 工作树 ~7.6M（HEAD 已含 .git 时约 11M）
+
+# 1) 无二进制/镜像/备份/日志/压缩包
+find . -type f -not -path './.git/*' -exec file --brief --mime {} \; | grep -v '^text/' | wc -l   # 0
+find . -type f -not -path './.git/*' \( -name '*.img' -o -name '*.log' -o -name '*.ko*' -o -name '*.bin' \
+      -o -name '*.mbn' -o -name '*.mdt' -o -name '*.tar.*' -o -name '*.zip' \
+      -o -name '*.gz' -o -name '*.xz' -o -name '*.pub' -o -name 'authorized_keys' \
+      -o -name 'known_hosts*' \) | wc -l                                          # 0
+
+# 2) 设备/主机唯一标识与凭据（全部期望 0；命令排除 AUDIT.md 自身与 .git 目录）
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '3B15AU02BWU00000|ec:d0:9f:bb:58:97|da:c2:e3:88:c3:7c|ecd09fbb5897' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '/home/fri|/run/media/fri|/Users/|C:\\\\Users' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ImmortalWrt-2\.4G|ImmortalWrt-5G' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ssh-ed25519|BEGIN (OPENSSH|RSA) PRIVATE KEY|ghp_|github_pat_|api[_-]?key' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '8679a275645c|5e394edb17a2|93a1efaf7b2d|e0b1955b3bc2|IMEI|MEID' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'id_ed25519_phone|SHA256:ZMKh|password .?netrec|密码 .?netrec|arch:8000' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '192\.168\.2\.(183|137|121)\b' .
+
+# 3) 撤销/未跟踪文件（干净仓库）
+git status --short                 # 期望空
+```
+
+## 8. 判定与残余风险
+
+- 本快照按「公开可上传」标准处理；仍建议上传前由用户复核 GitHub 账号/仓库名与
+  LICENSE 署名是否符合预期。
+- `docs/` 中保留的公开资料引用（上游项目链接、社区 issue、按机型/SoC 的先例）不涉及
+  个人身份信息；引用的私有 IP 与示例密码均为占位值。
+- 若后续从私有仓库重新导出，请重跑 §7 命令并同步更新本文件。

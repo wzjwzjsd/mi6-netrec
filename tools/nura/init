@@ -1,0 +1,225 @@
+#!/bin/sh
+# /init — Nura (postmarketOS) v26.06 sagit network recovery, R13.
+#
+# Runs as PID 1 from the boot.img initramfs (gzip cpio) in the recovery slot.
+# Safety net: if wlan0 + static IP + sshd are not up within NETREC_TIMEOUT
+# seconds, netrec-watchdog clears the Android bootloader control block (misc
+# partition, first 4 KiB) and forces a reboot back into the normal Android
+# system, so a broken recovery image cannot lock us out (no USB/fastboot).
+#
+# Persistent debug channel: /cache/nura-netrec.log + /cache/nura-dmesg.log
+# (cache = Android ext4 /dev/sda16, 256 MiB, mountable from mainline).
+#
+# Everything below is host-built into artifacts/nura/netrec-nura.img.
+
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+umask 022
+
+# The initramfs rootfs is a bare Alpine root: /proc, /sys, /dev, /run ... do
+# NOT exist unless created.  Mount order matters: a mount over a directory
+# hides everything that was created below it, so create sub-mount points only
+# AFTER their parent filesystem is mounted.
+mkdir -p /proc /sys /dev /run /tmp /cache /firmware /root /mnt /images /etc/dropbear
+
+# 1) /dev first, with devtmpfs (kernel CONFIG_DEVTMPFS_MOUNT is off here)
+if ! mount -t devtmpfs devtmpfs /dev 2>/dev/null; then
+    mount -t tmpfs tmpfs /dev 2>/dev/null
+fi
+[ -c /dev/console ] || mknod /dev/console c 5 1 2>/dev/null
+[ -c /dev/null ] || mknod /dev/null c 1 3 2>/dev/null
+# Take over the console only if it exists (otherwise PID1 keeps kernel console)
+if [ -c /dev/console ]; then
+    exec </dev/console >/dev/console 2>&1
+fi
+
+# 2) /proc + /sys
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+
+# 3) sub-mount points, created after the parent filesystems are mounted
+mkdir -p /dev/pts /dev/shm /run /tmp /cache /firmware /root /etc/dropbear /mnt /images /var/log
+mkdir -p /sys/kernel/debug /sys/fs/pstore
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /run 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+
+# 4) hard assertions: without /dev, /proc, /sys the recovery cannot work at
+# all; log to kmsg/console and fall back to Android instead of spinning.
+_mount_fail=""
+for _m in /dev /proc /sys; do
+    mountpoint -q "$_m" 2>/dev/null || _mount_fail="$_mount_fail $_m"
+done
+if [ -n "$_mount_fail" ]; then
+    echo "netrec: FATAL mounts missing:$_mount_fail" >/dev/kmsg 2>/dev/null
+    echo "netrec: FATAL mounts missing:$_mount_fail"
+    if [ -b /dev/sda9 ]; then
+        dd if=/dev/zero of=/dev/sda9 bs=4096 count=1 2>/dev/null
+        sync
+    fi
+    reboot -f
+fi
+
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC1091
+. /etc/netrec/netrec-common.sh
+# shellcheck disable=SC1091
+. /etc/netrec/netrec-devs.sh
+# shellcheck disable=SC1091
+. /etc/netrec/netrec-fw.sh
+
+: >"$LOG"
+: >"$STATUS"
+log "==============================================================="
+log "Nura netrec recovery (R13) /init — kernel $(uname -r)"
+log "cmdline: $(tr ' ' '\n' </proc/cmdline | tr '\n' ' ')"
+stage 0 "boot: initramfs /init running"
+log "sysfs: classes=$(ls /sys/class 2>/dev/null | wc -l) remoteproc_class=$([ -d /sys/class/remoteproc ] && echo yes || echo no) net_class=$([ -d /sys/class/net ] && echo yes || echo no)"
+dump_dmesg
+
+# ------------------------------------------------------------- watchdog ---
+/etc/netrec/netrec-watchdog.sh &
+log "watchdog: armed (${NETREC_TIMEOUT}s deadline for wlan0+IP+sshd)"
+
+# --------------------------------------------------------------- /cache ---
+stage 1 "mount /cache (ext4, Android sda16)"
+CACHE=""
+i=0
+while [ "$i" -lt 15 ]; do
+    if CACHE=$(find_cache); then
+        break
+    fi
+    CACHE=""
+    sleep 1
+    i=$((i + 1))
+done
+if [ -n "$CACHE" ]; then
+    use_cache_log
+    export LOG DLOG
+    export NETREC_LOG="$LOG" NETREC_DLOG="$DLOG"
+    status_set CACHE "$CACHE"
+    log "cache: mounted $CACHE at $CACHE_DIR (rw); log -> $LOG"
+    dump_dmesg
+else
+    log "cache: NOT mounted (no ext4 cache partition found) - tmpfs/console log only"
+fi
+
+# --------------------------------------------------------------- devices --
+stage 2 "discover misc + stock modem partition (GPT sizes)"
+MISC=""
+MODEM=""
+i=0
+while [ "$i" -lt 15 ]; do
+    MODEM=$(find_modem) || MODEM=""
+    if [ -z "$MISC" ]; then
+        if [ -n "$CACHE" ]; then
+            MISC=$(find_misc "$CACHE")
+        else
+            MISC=$(find_misc "")
+        fi
+    fi
+    [ -n "$MODEM" ] && [ -n "$MISC" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+if [ -n "$MODEM" ]; then
+    log "modem: stock partition $MODEM mounted ro at /firmware"
+    status_set MODEM_PART "$MODEM"
+else
+    log "modem: stock modem partition NOT found"
+fi
+if [ -n "$MISC" ]; then
+    log "misc: $MISC bcb='$(read_bcb "$MISC")'"
+    status_set MISC "$MISC"
+else
+    log "misc: NOT found by discovery, fallback $NETREC_MISC_FALLBACK"
+fi
+setup_rmtfs_partlabels "$MODEM"
+
+# persist discovery for watchdog / netrec-ctl
+{
+    echo "DEV_CACHE=$CACHE"
+    echo "DEV_MISC=$MISC"
+    echo "DEV_MODEM=$MODEM"
+} >"$NETREC_RUN/netrec.devs"
+
+# -------------------------------------------------------------- firmware --
+FW_OK=0
+if fw_stage "$MODEM"; then
+    FW_OK=1
+    status_set FW staged
+else
+    status_set FW failed
+fi
+dump_dmesg
+
+# ------------------------------------------------------------- networking --
+stage 3 "network bring-up (qrtr/rmtfs/ath10k/wpa/sshd)"
+/etc/netrec/netrec-net.sh full
+if [ -f "$ONLINE" ]; then
+    log "init: online flag present, entering supervision loop"
+else
+    log "init: network NOT online; watchdog will fall back to Android at deadline"
+fi
+
+# ------------------------------------------------------------- touch GUI --
+# Touch GUI (fbdev + evdev) is optional: if absent the recovery still works
+# over ssh.  It is started *after* the network bring-up so the first seconds
+# of boot stay on the VT console (kernel logs visible on the panel).
+mkdir -p /images /cache/images 2>/dev/null
+if [ -x /usr/bin/netrec-gui ] && [ -x /usr/share/netrec/netrec-gui.sh ]; then
+    stage 8 "touch GUI (fbdev + evdev)"
+    NETREC_GUI_LOG="/cache/nura-gui.log" /usr/share/netrec/netrec-gui.sh &
+    log "gui: started pid $! (log /cache/nura-gui.log)"
+else
+    log "gui: not installed in this image (headless recovery)"
+fi
+
+# ------------------------------------------------------- supervision loop --
+# Keep logs/dmesg fresh in /cache, keep sshd alive, refresh status.
+_net_lost=0
+_net_retry_done=0
+while :; do
+    sleep 30
+    dmesg >"$DLOG" 2>/dev/null
+    if mountpoint -q "$CACHE_DIR" 2>/dev/null; then
+        dmesg >"$CACHE_DIR/$NETREC_DMESG" 2>/dev/null
+    fi
+    status_set UPTIME "$(cut -d. -f1 /proc/uptime)s"
+    status_set WLAN "$( [ -d "/sys/class/net/$NETREC_IFACE" ] && echo up || echo down)"
+    status_set IP "$(ip addr show dev "$NETREC_IFACE" 2>/dev/null | awk '/inet /{print $2; exit}')"
+    status_set SSH "$(ssh_listening && echo listening || echo down)"
+    if ! ssh_listening; then
+        log "supervision: dropbear gone, restarting"
+        timeout 20 /etc/netrec/netrec-net.sh sshd || log "supervision: sshd restart returned $?"
+    fi
+    if [ -x /usr/bin/netrec-gui ] && ! pidof netrec-gui >/dev/null 2>&1; then
+        log "supervision: GUI gone, restarting"
+        NETREC_GUI_LOG="/cache/nura-gui.log" /usr/share/netrec/netrec-gui.sh &
+        sleep 1
+    fi
+
+    # network watchdog: never leave the recovery without an IP (e.g. after a
+    # failed Wi-Fi connect from the GUI).  Retry the default config once, then
+    # fall back to Android so the device can always be reached via adb again.
+    if ip -4 addr show dev "$NETREC_IFACE" 2>/dev/null | grep -q "inet "; then
+        _net_lost=0
+        _net_retry_done=0
+    else
+        _net_lost=$((_net_lost + 30))
+        log "supervision: no IPv4 on $NETREC_IFACE for ${_net_lost}s"
+        if [ "$_net_lost" -ge 60 ] && [ "$_net_retry_done" = "0" ]; then
+            _net_retry_done=1
+            log "supervision: retrying default Wi-Fi config"
+            timeout 60 /etc/netrec/netrec-net.sh wifi >/dev/null 2>&1 || true
+        fi
+        if [ "$_net_lost" -ge 180 ]; then
+            log "supervision: network lost for 180s -> reboot to Android (fallback)"
+            _misc=${DEV_MISC:-$NETREC_MISC_FALLBACK}
+            [ -b "$_misc" ] && dd if=/dev/zero of="$_misc" bs=4096 count=1 2>/dev/null && sync
+            reboot -f
+        fi
+    fi
+done

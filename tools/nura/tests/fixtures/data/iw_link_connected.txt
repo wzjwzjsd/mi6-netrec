@@ -1,0 +1,5 @@
+Connected to aa:aa:aa:aa:aa:01 (on wlan0)
+	SSID: Home Net
+	freq: 2412
+	signal: -45 dBm
+	tx bitrate: 144.4 MBit/s

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# =============================================================================
+# fake-scp — 离线测试用假 scp（tools/remote/selftest.sh 专用）
+# 只把本地文件复制到 $FAKE_DEV_ROOT 下；用于测试 put-file.sh 的 scp 通道逻辑，
+# 不连接任何真实主机。
+#   FAKE_SCP_FAIL=1 模拟 scp 失败
+# =============================================================================
+set -uo pipefail
+: "${FAKE_DEV_ROOT:?fake-scp: FAKE_DEV_ROOT 未设置}"
+[ "${FAKE_SCP_FAIL:-0}" = "1" ] && { echo "fake-scp: simulated failure" >&2; exit 1; }
+
+args=("$@")
+src=""; dst=""; i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+    a="${args[$i]}"
+    case "$a" in
+        -O|-q|-v|-r|-B|-C) i=$((i + 1)) ;;
+        -P|-i|-o|-F|-c|-l|-S) i=$((i + 2)) ;;
+        -*) i=$((i + 1)) ;;
+        *) src="$a"; i=$((i + 1)); break ;;
+    esac
+done
+[ -n "$src" ] || { echo "fake-scp: no source" >&2; exit 1; }
+dst="${args[$i]:-}"
+[ -n "$dst" ] || { echo "fake-scp: no destination" >&2; exit 1; }
+case "$dst" in
+    *:*) dst="${dst#*:}" ;;
+    *) echo "fake-scp: destination is not user@host:path: $dst" >&2; exit 1 ;;
+esac
+[ -f "$src" ] || { echo "fake-scp: source missing: $src" >&2; exit 1; }
+mkdir -p "$(dirname -- "$FAKE_DEV_ROOT$dst")"
+cp -- "$src" "$FAKE_DEV_ROOT$dst"
+echo "fake-scp: copied $(stat -c %s -- "$src") B -> $dst" >&2
+exit 0

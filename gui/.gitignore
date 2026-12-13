@@ -1,0 +1,6 @@
+# Large host-only downloads/artifacts: never committed.
+vendor/
+build/
+bin/
+*.bmp
+tests/.work/

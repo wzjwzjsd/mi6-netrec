@@ -1,0 +1,43 @@
+BSS aa:aa:aa:aa:aa:01(on wlan0) -- associated
+	last seen: 1234.567s [boottime]
+	freq: 2412
+	capability: ESS (0x0001)
+	signal: -30.00 dBm
+	SSID: Home Net
+
+BSS aa:aa:aa:aa:aa:02(on wlan0)
+	freq: 2437
+	capability: ESS Privacy (0x0011)
+	signal: -70.00 dBm
+	SSID: SecureAP
+	RSN:	 * Version: 1
+		 * Group cipher: CCMP
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: PSK
+
+BSS aa:aa:aa:aa:aa:03(on wlan0)
+	freq: 5180
+	capability: ESS Privacy (0x0011)
+	signal: -60.00 dBm
+	SSID: Mixed WPA3 Net
+	RSN:	 * Version: 1
+		 * Group cipher: CCMP
+		 * Authentication suites: PSK SAE
+
+BSS aa:aa:aa:aa:aa:04(on wlan0)
+	freq: 2462
+	capability: ESS (0x0001)
+	signal: -95.00 dBm
+	SSID: 
+
+BSS aa:aa:aa:aa:aa:05(on wlan0)
+	freq: 2422
+	capability: ESS Privacy (0x0011)
+	signal: -80.00 dBm
+	SSID: PrivNet
+
+BSS aa:aa:aa:aa:aa:06(on wlan0)
+	freq: 2437
+	capability: ESS (0x0001)
+	signal: -50.00 dBm
+	SSID: Home Net

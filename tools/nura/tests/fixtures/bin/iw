@@ -1,0 +1,49 @@
+#!/bin/sh
+# fake `iw` for tools/nura/tests/test-wifi.sh — host fixture.
+#
+# Env:
+#   FAKE_IW_SCAN           scan dump file (FAKE_IW_SCAN_MODE=ok)
+#   FAKE_IW_SCAN_MODE=ok|fail
+#   FAKE_IW_LINK_CONNECTED connected `iw link` dump
+#   FAKE_IW_LINK_DOWN      disconnected `iw link` dump
+#   FAKE_IW_LINK_MODE=connected|down
+#   FAKE_IW_EXPECT_I       expected interface name (optional hard check)
+set -u
+
+[ "${1:-}" = "dev" ] || { echo "fake iw: unsupported [$*]" >&2; exit 1; }
+iface=${2:-}
+[ "${3:-}" = "dev" ] && iface=${4:-}
+if [ -n "${FAKE_IW_EXPECT_I:-}" ] && [ "$iface" != "$FAKE_IW_EXPECT_I" ]; then
+    echo "fake iw: wrong iface [$iface]" >&2
+    exit 4
+fi
+cmd=${3:-}
+case "$cmd" in
+    scan)
+        if [ "${FAKE_IW_SCAN_MODE:-ok}" = "fail" ]; then
+            echo "command failed: Network is down (-100)" >&2
+            exit 240
+        fi
+        if [ -n "${FAKE_IW_SCAN:-}" ] && [ -r "$FAKE_IW_SCAN" ]; then
+            cat "$FAKE_IW_SCAN"
+            exit 0
+        fi
+        exit 1
+        ;;
+    link)
+        if [ "${FAKE_IW_LINK_MODE:-connected}" = "connected" ]; then
+            cat "${FAKE_IW_LINK_CONNECTED:-/dev/null}" 2>/dev/null
+        else
+            cat "${FAKE_IW_LINK_DOWN:-/dev/null}" 2>/dev/null
+        fi
+        exit 0
+        ;;
+    info)
+        printf 'Interface %s\n' "$iface"
+        exit 0
+        ;;
+    *)
+        echo "fake iw: unsupported command [$cmd]" >&2
+        exit 1
+        ;;
+esac

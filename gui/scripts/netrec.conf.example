@@ -1,0 +1,42 @@
+# /etc/netrec/netrec.conf — configuration for netrec-ctl.sh + the touch GUI.
+# Sourced by netrec-ctl.sh (POSIX sh).  Copy this file and adjust.
+#
+# The GUI shows these values read-only on its "设置" page.
+
+# --- identity / mode -------------------------------------------------------
+# MODE=recovery            # recovery | distro (auto-detected when empty)
+DEVICE="Xiaomi Mi 6 (sagit)"
+
+# --- Wi-Fi (open SSID + static IP, as used by the rescue scripts) ---------
+IFACE=wlan0
+SSID="MyRouter-2.4G"
+STATIC_IP=192.168.2.240
+GATEWAY=192.168.2.1
+NETMASK=255.255.255.0
+
+# --- services --------------------------------------------------------------
+SSH_PORT=22
+ADB_PORT=5555
+SCRIPTS_DIR=/usr/share/netrec
+LOG_FILE=/tmp/netrec.log
+
+# --- image directory + flash target ---------------------------------------
+IMAGES_DIRS="/images /cache/images"
+TARGET_PART=recovery
+# TARGET_PART_DEV=/dev/disk/by-partlabel/recovery
+# MISC_PART=/dev/block/by-name/misc
+
+# --- safety ----------------------------------------------------------------
+# 1 = simulate the write (progress only, device untouched) — keep 1 until the
+# image and partition have been verified on a real device.
+FLASH_DRYRUN=1
+# 1 = allow "回滚到 stock recovery" to really run rollback.sh
+ROLLBACK_EXECUTE=0
+ROLLBACK_IMG=/images/recovery-orig.img
+
+# --- hooks called by the GUI buttons --------------------------------------
+# Each hook is optional; the ctl script reports "not configured" if missing.
+HOOK_WIFI="$SCRIPTS_DIR/wifi-start.sh"
+HOOK_SSH="$SCRIPTS_DIR/ssh-start.sh"
+HOOK_ADB="$SCRIPTS_DIR/adb-start.sh"
+HOOK_ROLLBACK="$SCRIPTS_DIR/rollback.sh"

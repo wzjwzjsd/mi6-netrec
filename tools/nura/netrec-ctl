@@ -1,0 +1,73 @@
+#!/bin/sh
+# netrec-ctl — in-recovery control/status helper.
+#
+#   netrec-ctl status          boot stage + network + modem + firmware + log tail
+#   netrec-ctl log [N]         tail of /cache/nura-netrec.log (or tmpfs fallback)
+#   netrec-ctl dmesg [N]       tail of dmesg
+#   netrec-ctl retry-net       re-run full network bring-up
+#   netrec-ctl retry-wifi      only wpa_supplicant + static IP (+ online flag)
+#   netrec-ctl reboot-android  clear misc BCB + reboot -> normal Android system
+#   netrec-ctl reboot-recovery set misc BCB boot-recovery + reboot -> recovery
+#   netrec-ctl bcb             show misc BCB command
+#   netrec-ctl fw              list staged firmware files
+#   netrec-ctl iface           iw dev wlan0 link / addr
+
+# shellcheck disable=SC1091
+. /etc/netrec/netrec-common.sh
+# shellcheck disable=SC1091
+. /etc/netrec/netrec-devs.sh
+[ -r /run/netrec.devs ] && . /run/netrec.devs
+
+MISC=${DEV_MISC:-$NETREC_MISC_FALLBACK}
+
+show_status() {
+    echo "== boot stage =="
+    cat "$STATUS" 2>/dev/null
+    echo
+    echo "== network =="
+    ip addr show dev "$NETREC_IFACE" 2>/dev/null
+    ip route 2>/dev/null | head -n 6
+    netstat -lnt 2>/dev/null | grep -E ':(22|2222)[[:space:]]' || echo "(no ssh listener)"
+    echo
+    echo "== modem (remoteproc) =="
+    for _r in /sys/class/remoteproc/remoteproc*; do
+        [ -e "$_r" ] || continue
+        echo "$_r: name=$(cat "$_r/name" 2>/dev/null) state=$(cat "$_r/state" 2>/dev/null)"
+    done
+    echo
+    echo "== firmware =="
+    ls -l /lib/firmware/qcom/msm8998/xiaomi 2>/dev/null
+    ls -l /lib/firmware/ath10k/WCN3990/hw1.0 2>/dev/null
+    echo
+    echo "== log tail =="
+    tail -n 25 "$LOG" 2>/dev/null
+}
+
+case "$1" in
+    status) show_status ;;
+    log) tail -n "${2:-80}" "$LOG" 2>/dev/null ;;
+    dmesg) dmesg | tail -n "${2:-100}" ;;
+    retry-net) /etc/netrec/netrec-net.sh full ;;
+    retry-wifi) /etc/netrec/netrec-net.sh wifi ;;
+    reboot-android)
+        log "ctl: reboot-android requested"
+        write_bcb "$MISC" "" && log "ctl: misc BCB cleared"
+        sync
+        reboot -f
+        ;;
+    reboot-recovery)
+        log "ctl: reboot-recovery requested"
+        write_bcb "$MISC" "boot-recovery" && log "ctl: misc BCB set to boot-recovery"
+        sync
+        reboot -f
+        ;;
+    bcb) echo "misc=$MISC bcb='$(read_bcb "$MISC")'" ;;
+    fw)
+        ls -l /lib/firmware/qcom/msm8998/xiaomi 2>/dev/null
+        ls -l /lib/firmware/ath10k/WCN3990/hw1.0 2>/dev/null
+        ;;
+    iface) iw dev "$NETREC_IFACE" link 2>/dev/null; ip addr show dev "$NETREC_IFACE" 2>/dev/null ;;
+    *)
+        sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+esac

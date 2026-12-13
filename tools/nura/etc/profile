@@ -1,0 +1,6 @@
+# /etc/profile — interactive shell in the Nura netrec recovery.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+export PS1='netrec:\w# '
+[ -f /run/netrec.status ] && cat /run/netrec.status
+echo "--- netrec-ctl status|log|dmesg|retry-net|reboot-android ---"

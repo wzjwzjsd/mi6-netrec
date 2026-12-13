@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# =============================================================================
+# fake-ssh — 离线测试用的「假 ssh」（tools/remote/selftest.sh 专用）
+#
+# 它不执行任何真实设备命令，只按 tools/remote/*.sh 发送的**哑脚本**返回模拟
+# 结果；设备文件系统映射到 $FAKE_DEV_ROOT，用来在没有手机的情况下完整测试：
+#   * ssh 连接/端口探测            * 分区发现（LUN 字母可配置，测试不假设 sda/sde）
+#   * stat/md5/sha256/df/cat/mv    * 设备驻留 dd 写入 + 回读 md5
+#   * --stream 主机管道写入         * HTTP 下载（httpget 模式用 curl 真的从主机取）
+#   * imgtype / readback / 失败注入（FAKE_CORRUPT / FAKE_FAIL_WRITE / FAKE_FAIL_STREAM）
+#   * collect-logs / fbinfo（合成 framebuffer 像素）
+#
+# 环境变量（由 selftest 设置）：
+#   FAKE_DEV_ROOT     模拟设备根目录（必填）
+#   FAKE_STATE        状态目录（默认 $FAKE_DEV_ROOT/.state）
+#   FAKE_LUN_L0..L5   L0=cache/misc/persist/recovery 所在 LUN 的真实字母 (默认 sda)
+#                     L1=modem/boot/system 所在 LUN (默认 sde)
+#   FAKE_FEATURES     可用命令白名单（空格分隔；scp/curl 默认不可用）
+#   FAKE_FREE_KB      df 可用空间（默认 200000）
+#   FAKE_CORRUPT_ONCE=1  第一次 readback 故意返回错误 md5
+#   FAKE_FAIL_WRITE=1    设备驻留 dd 返回失败
+#   FAKE_FAIL_STREAM=1   流式 dd 返回失败
+#   FAKE_FAIL_WGET=1     httpget 下载返回失败
+#   FAKE_NO_FB=1         没有 /dev/fb0
+#   FAKE_SSH_FAIL=1      整条 ssh 通道不可达（exit 255）
+#   FAKE_EMIT_LINKS=1    额外输出 /dev/disk/by-partlabel 链接（测试链接回退路径）
+# =============================================================================
+set -uo pipefail
+
+: "${FAKE_DEV_ROOT:?fake-ssh: FAKE_DEV_ROOT 未设置}"
+FAKE_STATE="${FAKE_STATE:-$FAKE_DEV_ROOT/.state}"
+FIXTURE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixture-parttable.tsv"
+FEATURES="${FAKE_FEATURES:-md5sum sha256sum wget cat dd sync blockdev df stat head od mkdir mv rm chmod killall mountpoint netstat awk}"
+
+[ "${FAKE_SSH_FAIL:-0}" = "1" ] && exit 255
+mkdir -p "$FAKE_STATE"
+
+declare -A LUNLETTER=(
+    [sda]="${FAKE_LUN_L0:-sda}"
+    [sde]="${FAKE_LUN_L1:-sde}"
+    [sdf]="${FAKE_LUN_L2:-sdf}"
+    [sdd]="${FAKE_LUN_L3:-sdd}"
+    [sdb]="${FAKE_LUN_L4:-sdb}"
+    [sdc]="${FAKE_LUN_L5:-sdc}"
+)
+
+# ---- 参数解析：跳过 ssh 选项，取 host 之后的命令 ----------------------------
+args=("$@")
+host=""; cmd=""; i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+    a="${args[$i]}"
+    case "$a" in
+        -F|-i|-p|-o|-l|-e) i=$((i + 2)) ;;
+        -*) i=$((i + 1)) ;;
+        *) host="$a"; i=$((i + 1)); break ;;
+    esac
+done
+[ -n "$host" ] || { echo "fake-ssh: no host argument" >&2; exit 255; }
+if [ "$i" -lt "${#args[@]}" ]; then
+    cmd="${args[*]:$i}"
+fi
+
+# ---- 路径映射 ---------------------------------------------------------------
+devpath() { # 设备绝对路径 -> 本地 fake 路径
+    local p="$1"
+    case "$p" in
+        /*) printf '%s' "$FAKE_DEV_ROOT$p" ;;
+        *)  printf '%s' "$FAKE_DEV_ROOT/$p" ;;
+    esac
+}
+partfile() { # /dev/sdXN -> fake 分区内容文件
+    local b="${1#/dev/}"
+    printf '%s/dev/%s.img' "$FAKE_DEV_ROOT" "$b"
+}
+feat() { case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+# 从哑脚本里取 NAME=value / NAME='value' 形式的静态变量（整行匹配，避免执行）
+gv() {
+    local v
+    v="$(printf '%s\n' "$SCRIPT" | sed -n "s/^$1=//p" | head -n 1)"
+    v="${v#\'}"; v="${v%\'}"
+    printf '%s' "$v"
+}
+
+# 分区表：真实设备名 -> fake 设备名
+part_table() {
+    local d sz disk idx letter fakename
+    while read -r d sz; do
+        case "$d" in ''|'#'*) continue ;; esac
+        disk="${d%%[0-9]*}"; idx="${d##*[!0-9]}"
+        letter="${LUNLETTER[$disk]:-}"
+        [ -n "$letter" ] || continue
+        fakename="$letter$idx"
+        printf 'PART|%s|%s\n' "$fakename" "$((sz / 512))"
+    done <"$FIXTURE"
+}
+
+py_md5_prefix() { # $1=file $2=size [$3=corrupt]  -> md5 of first size bytes, zero padded
+    python3 - "$@" <<'PY'
+import hashlib, os, sys
+path, size = sys.argv[1], int(sys.argv[2])
+corrupt = len(sys.argv) > 3 and sys.argv[3] == 'corrupt'
+buf = bytearray()
+if os.path.exists(path):
+    with open(path, 'rb') as f:
+        buf += f.read(max(size, 0))
+if len(buf) < size:
+    buf += b'\x00' * (size - len(buf))
+buf = buf[:size]
+if corrupt and len(buf) > 0:
+    buf[0] ^= 0xFF
+print(hashlib.md5(bytes(buf)).hexdigest())
+PY
+}
+
+# ---- 哑脚本处理 -------------------------------------------------------------
+handle_script() {
+    SCRIPT="$(cat)"
+    local mode
+    mode="$(printf '%s\n' "$SCRIPT" | sed -n 's/^#NETREC_RC=\(.*\)$/\1/p' | head -n 1)"
+    [ -n "$mode" ] || { echo "fake-ssh: unknown script (no sentinel)" >&2; exit 127; }
+    mode="${mode%% *}"   # "hello v1" -> hello
+
+    case "$mode" in
+        hello)
+            echo "KERNEL=6.0.0-fake-sagit"
+            echo "UNAME=Linux netrec 6.0.0-fake aarch64 GNU/Linux"
+            echo "HOSTNAME=netrec"
+            echo "UID=0"
+            echo "UPTIME=4242"
+            echo "CACHE_MOUNTED=1"
+            echo "IMAGES_DIR=1"
+            local c
+            for c in md5sum sha256sum wget curl scp cat dd sync blockdev df stat head od mkdir mv rm chmod killall mountpoint netstat awk; do
+                if feat "$c"; then echo "CAP_$c=1"; else echo "CAP_$c=0"; fi
+            done
+            echo "PROBE_DONE=1"
+            ;;
+        parts)
+            part_table
+            if [ "${FAKE_EMIT_LINKS:-0}" = "1" ]; then
+                printf 'LINK|/dev/%s15|/dev/disk/by-partlabel/recovery\n' "${LUNLETTER[sda]}"
+                printf 'LINK|/dev/%s40|/dev/disk/by-partlabel/boot\n' "${LUNLETTER[sde]}"
+            fi
+            printf 'MOUNT|/dev/%s16|/cache\n' "${LUNLETTER[sda]}"
+            printf 'MOUNT|/dev/%s41|/firmware\n' "${LUNLETTER[sde]}"
+            echo "PROBE_DONE=1"
+            ;;
+        stat)
+            local p; p="$(devpath "$(gv P)")"
+            if [ -e "$p" ]; then
+                echo "EXISTS=1"
+                if [ -f "$p" ]; then echo "ISREG=1"; else echo "ISREG=0"; fi
+                echo "SIZE=$(wc -c <"$p" 2>/dev/null || echo 0)"
+            else
+                echo "EXISTS=0"; echo "ISREG=0"; echo "SIZE=0"
+            fi
+            ;;
+        md5)
+            local p; p="$(devpath "$(gv P)")"
+            if [ -f "$p" ]; then echo "MD5=$(md5sum "$p" | cut -d' ' -f1)"; else echo "MD5_ERR=1"; fi
+            ;;
+        sha256)
+            local p; p="$(devpath "$(gv P)")"
+            if [ -f "$p" ]; then echo "SHA256=$(sha256sum "$p" | cut -d' ' -f1)"; else echo "SHA256_ERR=1"; fi
+            ;;
+        df)
+            local p; p="$(devpath "$(gv P)")"
+            while [ ! -e "$p" ] && [ "$p" != "$FAKE_DEV_ROOT" ] && [ "$p" != "/" ]; do
+                p="$(dirname -- "$p")"
+            done
+            [ -e "$p" ] || { echo "DF_ERR=1"; exit 1; }
+            echo "FREE_KB=${FAKE_FREE_KB:-200000}"
+            echo "MP=$p"
+            ;;
+        mkdir)
+            mkdir -p "$(devpath "$(gv P)")"
+            ;;
+        rm)
+            rm -f "$(devpath "$(gv P)")"
+            ;;
+        mv)
+            mv -f "$(devpath "$(gv A)")" "$(devpath "$(gv B)")"
+            ;;
+        catfile)
+            local p; p="$(devpath "$(gv P)")"
+            if [ -f "$p" ]; then cat "$p"; else echo "[missing] $(gv P)"; fi
+            ;;
+        firstline)
+            local p; p="$(devpath "$(gv P)")"
+            [ -f "$p" ] && head -n 1 "$p" | cut -d' ' -f1
+            ;;
+        imgtype)
+            local p; p="$(devpath "$(gv P)")"
+            if [ -f "$p" ]; then
+                echo "HEAD8=$(dd if="$p" bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+                echo "EXT4=$(dd if="$p" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+                echo "HEAD4=$(dd if="$p" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+            else
+                echo "HEAD8="; echo "EXT4="; echo "HEAD4="
+            fi
+            ;;
+        headmd5)
+            local pf; pf="$(partfile "$(gv D)")"
+            echo "HEAD_MD5=$(py_md5_prefix "$pf" 65536)"
+            ;;
+        readback)
+            local pf dev size corrupt=""
+            dev="$(gv D)"; size="$(gv S)"
+            pf="$(partfile "$dev")"
+            local want_size="${FAKE_CORRUPT_SIZE:-}"
+            if [ "${FAKE_CORRUPT_ONCE:-0}" = "1" ] && [ ! -e "$FAKE_STATE/corrupt_used" ] \
+               && { [ -z "$want_size" ] || [ "$size" = "$want_size" ]; }; then
+                corrupt="corrupt"; : >"$FAKE_STATE/corrupt_used"
+            fi
+            if [ "${FAKE_CORRUPT_ALWAYS:-0}" = "1" ]; then corrupt="corrupt"; fi
+            echo "RB_MD5=$(py_md5_prefix "$pf" "$size" $corrupt)"
+            ;;
+        flashfile)
+            local img dev pf
+            img="$(devpath "$(gv I)")"
+            dev="$(gv D)"; pf="$(partfile "$dev")"
+            if [ "${FAKE_FAIL_WRITE:-0}" = "1" ]; then
+                echo "dd: write error: Input/output error"; echo "FLASH_RC=1"; exit 0
+            fi
+            [ -f "$img" ] || { echo "dd: can't open input"; echo "FLASH_RC=2"; exit 0; }
+            mkdir -p "$(dirname -- "$pf")"
+            cp -- "$img" "$pf"
+            echo "8192+0 records in"; echo "8192+0 records out"
+            echo "FLASH_RC=0"
+            ;;
+        httpget)
+            local u t d tmp
+            u="$(gv U)"; t="$(devpath "$(gv T)")"; d="$(gv D)"
+            if [ "${FAKE_FAIL_WGET:-0}" = "1" ]; then exit 4; fi
+            mkdir -p "$(dirname -- "$t")"
+            tmp="$t.tmp.$$"
+            if curl -sS -f -o "$tmp" "$u"; then mv -f "$tmp" "$t"; exit 0; fi
+            rm -f "$tmp"; exit 5
+            ;;
+        fbinfo)
+            if [ "${FAKE_NO_FB:-0}" = "1" ]; then echo "FB_ERR=no fb device"; exit 1; fi
+            echo "FB=/dev/fb0"
+            echo "VIRTUAL=1080,1920"
+            echo "BPP=32"
+            echo "STRIDE=4352"
+            echo "FBNAME=fakefb"
+            echo "FB_DONE=1"
+            ;;
+        collect-meta)
+            echo "== date =="; date -u '+%F %T UTC'
+            echo "== uname =="; echo "Linux netrec 6.0.0-fake-sagit aarch64 GNU/Linux"
+            echo "== cmdline =="; echo "console=tty1 nura-fake"
+            echo "== id =="; echo "uid=0(root) gid=0(root)"
+            echo "== uptime =="; echo "4242.00 999.00"
+            echo "== hostname =="; echo "netrec"
+            ;;
+        collect-status)
+            echo "== netrec-ctl status =="
+            echo "STAGE=7 STAGE_TEXT=dropbear sshd"
+            echo "CHECK=online"
+            echo "MODEM=running"
+            echo "WLAN=up"
+            echo "IP=192.168.2.240/24"
+            echo "SSH=listening"
+            echo "== /run/netrec.status =="
+            printf 'STAGE=7\nSTAGE_TEXT=dropbear sshd\n'
+            echo "== /run/netrec.devs =="
+            printf 'DEV_CACHE=/dev/%s16\nDEV_MISC=/dev/%s9\nDEV_MODEM=/dev/%s41\n' \
+                "${LUNLETTER[sda]}" "${LUNLETTER[sda]}" "${LUNLETTER[sde]}"
+            echo "== online flag =="
+            echo "-rw-r--r-- 1 root root 1 /run/netrec.online"
+            ;;
+        collect-net)
+            echo "== ip addr =="
+            echo "2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP"
+            echo "    inet 192.168.2.240/24 brd 192.168.2.255 scope global wlan0"
+            echo "== ip route =="; echo "default via 192.168.2.1 dev wlan0"
+            echo "== iw wlan0 link =="; echo "Connected to aa:bb:cc:dd:ee:ff (on wlan0)"
+            echo "== listeners =="; echo "tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN"
+            echo "== /proc/net/dev =="; echo "wlan0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0"
+            ;;
+        collect-dmesg)
+            echo "[    0.000000] Booting Linux on physical CPU 0x0 (6.0.0-fake-sagit)"
+            echo "[   12.345678] ath10k_snoc: fake firmware ready"
+            echo "[   42.000000] dummy: no errors"
+            ;;
+        collect-system)
+            echo "== mounts =="
+            printf '/dev/%s16 /cache ext4 rw 0 0\n' "${LUNLETTER[sda]}"
+            echo "== df -k =="; echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+            echo "== block devices =="; echo "brw-rw---- 1 root root 8, 0 /dev/${LUNLETTER[sda]}"
+            echo "== /cache =="; echo "-rw-r--r-- 1 root root 4242 nura-netrec.log"
+            echo "== /cache/images =="; echo "-rw-r--r-- 1 root root 65536 netrec-test.img"
+            echo "== modules =="; echo "ath10k_snoc 114688 0 - Live 0x0"
+            echo "== remoteproc =="
+            echo "/sys/class/remoteproc/remoteproc0 name=remoteproc-mss state=running"
+            echo "== fb =="; echo "crw-rw---- 1 root root 29, 0 /dev/fb0"; echo "1080,1920"
+            echo "== gui proc =="; echo "1234 netrec-gui"
+            ;;
+        *)
+            echo "fake-ssh: unhandled script mode '$mode'" >&2
+            exit 127
+            ;;
+    esac
+    return 0
+}
+
+# ---- 直接命令（非脚本） -----------------------------------------------------
+handle_cmd() {
+    local c="$1"
+    case "$c" in
+        true|'') exit 0 ;;
+        sh\ -s) handle_script; exit 0 ;;
+        cat\ \>\>*)
+            local p="${c#cat >> }"; p="${p# }"
+            p="${p#\'}"; p="${p%\'}"
+            mkdir -p "$(dirname -- "$(devpath "$p")")"
+            cat >>"$(devpath "$p")"
+            ;;
+        cat\ \>*)
+            local p="${c#cat > }"; p="${p# }"
+            p="${p#\'}"; p="${p%\'}"
+            mkdir -p "$(dirname -- "$(devpath "$p")")"
+            cat >"$(devpath "$p")"
+            ;;
+        dd\ of=*)
+            if [ "${FAKE_FAIL_STREAM:-0}" = "1" ]; then exit 1; fi
+            local dev pf
+            dev="$(printf '%s' "$c" | sed -n 's/^dd of=\([^ ]*\).*/\1/p')"
+            dev="${dev#\'}"; dev="${dev%\'}"
+            pf="$(partfile "$dev")"
+            mkdir -p "$(dirname -- "$pf")"
+            cat >"$pf"
+            echo "$(wc -c <"$pf") bytes written (fake stream)"
+            ;;
+        dd\ if=/dev/fb0*)
+            local size
+            size="$(printf '%s' "$c" | sed -n 's/.*head -c \([0-9]*\).*/\1/p')"
+            [ -n "$size" ] || size=$((4352 * 1920))
+            python3 - "$size" <<'PY'
+import sys
+n = int(sys.argv[1])
+# 1080x1920 XRGB8888 stride 4352：三条色带（可压缩，PNG 很小）
+w, stride = 1080, 4352
+row_a = (bytes([30, 60, 90, 255]) * w) + b'\x00' * (stride - 4 * w)
+row_b = (bytes([200, 110, 20, 255]) * w) + b'\x00' * (stride - 4 * w)
+row_c = (bytes([10, 200, 120, 255]) * w) + b'\x00' * (stride - 4 * w)
+frame = row_a * 640 + row_b * 640 + row_c * 640
+sys.stdout.buffer.write(frame[:n])
+PY
+            ;;
+        wget\ *)       # 直连 wget（当前工具走脚本 httpget，这里兜底）
+            local url out
+            url="$(printf '%s' "$c" | sed -n "s/.*wget[^ ]* -q -O '\([^']*\)' '\([^']*\)'.*/\1 \2/p")"
+            set -- $url
+            [ -n "${2:-}" ] || exit 4
+            if [ "${FAKE_FAIL_WGET:-0}" = "1" ]; then exit 4; fi
+            mkdir -p "$(dirname -- "$(devpath "$1")")"
+            curl -sS -f -o "$(devpath "$1")" "$2"
+            ;;
+        *)
+            echo "fake-ssh: unhandled command: $c" >&2
+            exit 127
+            ;;
+    esac
+}
+
+if [ -z "$cmd" ]; then
+    handle_script
+elif [ "$cmd" = "sh -s" ] || [ "$cmd" = "sh" ]; then
+    handle_script
+else
+    handle_cmd "$cmd"
+fi

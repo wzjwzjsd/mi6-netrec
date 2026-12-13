@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# =============================================================================
+# fake-adb — 离线测试用假 adb（tools/remote/selftest.sh 专用）
+# 模拟「手机已回 Android + 无线 adb + /data/local/tmp/exploit1 临时 root」，
+# 让 collect-logs.sh --via adb 的兜底路径可以在不碰真机的情况下被测试。
+#
+#   FAKE_ANDROID_FAIL=1   设备不可用（connect/shell 都失败）
+#   FAKE_ANDROID_NO_ROOT=1 exploit1 不存在
+#   FAKE_DEV_ROOT         Android 侧 /cache 也映射到这里
+# =============================================================================
+set -uo pipefail
+: "${FAKE_DEV_ROOT:?fake-adb: FAKE_DEV_ROOT 未设置}"
+
+[ "${FAKE_ANDROID_FAIL:-0}" = "1" ] && { echo "error: no devices/emulators found" >&2; exit 1; }
+
+args=("$@")
+serial=""; i=0; sub=""; rest=""
+while [ "$i" -lt "${#args[@]}" ]; do
+    a="${args[$i]}"
+    case "$a" in
+        -s) serial="${args[$((i + 1))]:-}"; i=$((i + 2)) ;;
+        -*) i=$((i + 1)) ;;
+        *) sub="$a"; i=$((i + 1)); rest="${args[*]:$i}"; break ;;
+    esac
+done
+
+case "$sub" in
+    connect)
+        echo "connected to ${rest:-$serial}"
+        exit 0
+        ;;
+    devwait)
+        exit 0
+        ;;
+    shell)
+        # rest 形如: cd /data/local/tmp && ./exploit1 0 "cmd"
+        [ "${FAKE_ANDROID_FAIL:-0}" = "1" ] && exit 1
+        case "$rest" in
+            true|*'true') exit 0 ;;
+        esac
+        cmd="$rest"
+        # 取出 exploit1 0 "..." 里的内层命令
+        case "$rest" in
+            *'./exploit1 0 "'*'"'*)
+                cmd="${rest#*./exploit1 0 \"}"
+                cmd="${cmd%\"}"
+                ;;
+        esac
+        cmd="${cmd//\\\"/\"}"
+        if [ "${FAKE_ANDROID_NO_ROOT:-0}" = "1" ]; then
+            echo "/system/bin/sh: ./exploit1: not found"
+            exit 127
+        fi
+        # 只模拟 collect-logs.sh 用到的命令，绝不执行真实设备命令
+        case "$cmd" in
+            *EXPLOIT_OK*)
+                if [ -e "$FAKE_DEV_ROOT/data/local/tmp/exploit1" ]; then echo "EXPLOIT_OK"; fi
+                [ -f "$FAKE_DEV_ROOT/cache/nura-netrec.log" ] && head -n 1 "$FAKE_DEV_ROOT/cache/nura-netrec.log"
+                ;;
+            cat\ /cache/*)
+                f="${cmd#cat }"; f="${f%% *}"
+                if [ -f "$FAKE_DEV_ROOT$f" ]; then cat "$FAKE_DEV_ROOT$f"; else exit 1; fi
+                ;;
+            'ls -la /cache'*)
+                echo "total 8"
+                ls -la "$FAKE_DEV_ROOT/cache" 2>/dev/null
+                echo "==="
+                echo "Linux version 4.4.78-perf-g075c3f9 (fake android)"
+                ;;
+            dmesg*)
+                echo "[ 1234.000000] fake android dmesg tail"
+                ;;
+            *)
+                echo "fake-adb: unhandled shell command: $cmd" >&2
+                exit 1
+                ;;
+        esac
+        exit 0
+        ;;
+    *)
+        echo "fake-adb: unhandled subcommand: $sub" >&2
+        exit 1
+        ;;
+esac

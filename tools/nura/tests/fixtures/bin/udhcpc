@@ -1,0 +1,41 @@
+#!/bin/sh
+# fake `udhcpc` for tools/nura/tests/test-wifi.sh — host fixture.  In ok mode
+# it invokes the generated udhcpc event script like the real client would, so
+# the library's IP verification path is exercised for real.
+#
+# Env:
+#   FAKE_UDHCPC_MODE=ok|ok-noscript|fail
+#   FAKE_UDHCPC_CALLS    call log path
+set -u
+
+[ -n "${FAKE_UDHCPC_CALLS:-}" ] && printf '%s\n' "$*" >>"$FAKE_UDHCPC_CALLS"
+
+iface=""
+script=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -i) iface=${2:-}; shift 2 ;;
+        -s) script=${2:-}; shift 2 ;;
+        *) shift ;;
+    esac
+done
+
+case "${FAKE_UDHCPC_MODE:-ok}" in
+    ok)
+        if [ -n "$script" ] && [ -x "$script" ]; then
+            interface=$iface \
+            ip=192.168.2.55 \
+            mask=255.255.255.0 \
+            router=192.168.2.1 \
+            dns="192.168.2.1 8.8.8.8" \
+                "$script" bound
+        fi
+        exit 0
+        ;;
+    ok-noscript)
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac

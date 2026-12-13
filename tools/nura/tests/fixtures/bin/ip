@@ -1,0 +1,129 @@
+#!/bin/sh
+# fake `ip` for tools/nura/tests/test-wifi.sh — host fixture.  Keeps the
+# address/gateway in a two-line state file so the library sees whichever
+# address a previous fake command (or fake udhcpc script) configured.
+#
+# Env:
+#   FAKE_IP_STATE   state file (ip=... / gw=...), required
+#   FAKE_IP_IFACE   interface name reported (default wlan0)
+set -u
+
+ST=${FAKE_IP_STATE:?FAKE_IP_STATE not set}
+IFACE_DEF=${FAKE_IP_IFACE:-wlan0}
+
+_get() {
+    [ -r "$ST" ] || return 0
+    while IFS= read -r _l; do
+        case "$_l" in
+            "$1="*) printf '%s' "${_l#*=}"; return 0 ;;
+        esac
+    done <"$ST"
+    return 0
+}
+
+_set() {
+    _ip=$(_get ip)
+    _gw=$(_get gw)
+    case "$1" in
+        ip) _ip=$2 ;;
+        gw) _gw=$2 ;;
+    esac
+    {
+        printf 'ip=%s\n' "$_ip"
+        printf 'gw=%s\n' "$_gw"
+    } >"$ST"
+}
+
+_has_arg() { # $1 = needle, rest = args
+    _n=$1
+    shift
+    for _a in "$@"; do
+        [ "$_a" = "$_n" ] && return 0
+    done
+    return 1
+}
+
+_arg_after() { # $1 = needle, rest = args -> prints value
+    _n=$1
+    shift
+    _prev=""
+    for _a in "$@"; do
+        if [ "$_prev" = "$_n" ]; then
+            printf '%s' "$_a"
+            return 0
+        fi
+        _prev=$_a
+    done
+    return 0
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -4|-6|-o|-s) shift ;;
+        *) break ;;
+    esac
+done
+obj=${1:-}
+[ "$#" -gt 0 ] && shift
+action=${1:-}
+[ "$#" -gt 0 ] && shift
+
+case "$obj" in
+    addr)
+        _dev=$(_arg_after dev "$@")
+        [ -n "$_dev" ] || _dev=$IFACE_DEF
+        case "$action" in
+            show)
+                _ip=$(_get ip)
+                if [ -n "$_ip" ] && _has_arg dev "$@"; then
+                    :
+                fi
+                if [ -n "$_ip" ]; then
+                    printf '    inet %s/24 brd 192.168.2.255 scope global %s\n' \
+                        "$_ip" "$_dev"
+                fi
+                ;;
+            flush)
+                _set ip ""
+                ;;
+            add)
+                _cidr=${1:-}
+                [ -n "$_cidr" ] && _set ip "${_cidr%/*}"
+                ;;
+        esac
+        exit 0
+        ;;
+    link)
+        # ip link set <iface> up
+        exit 0
+        ;;
+    route)
+        case "$action" in
+            show)
+                # `ip route show` prints the whole table; with `default ...`
+                # only the default route (what the library filters on).
+                _gw=$(_get gw)
+                _filter_dev=$(_arg_after dev "$@")
+                if [ -n "$_gw" ]; then
+                    if [ -z "$_filter_dev" ] || [ "$_filter_dev" = "$IFACE_DEF" ]; then
+                        printf 'default via %s dev %s\n' "$_gw" "$IFACE_DEF"
+                    fi
+                fi
+                ;;
+            add|replace)
+                _gw=$(_arg_after via "$@")
+                [ -n "$_gw" ] && _set gw "$_gw"
+                ;;
+            del)
+                if _has_arg default "$@"; then
+                    _set gw ""
+                fi
+                ;;
+        esac
+        exit 0
+        ;;
+    *)
+        echo "fake ip: unsupported [$obj $action $*]" >&2
+        exit 1
+        ;;
+esac

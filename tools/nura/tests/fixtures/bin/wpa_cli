@@ -1,0 +1,134 @@
+#!/bin/sh
+# fake `wpa_cli` for tools/nura/tests/test-wifi.sh — host fixture, never
+# touches a real supplicant.  It validates that the library always passes
+# `-p <ctrl dir> -i <iface>` (without -p real wpa_cli fails with
+# "Failed to connect to non-global ctrl_ifname"), records every call and runs
+# a tiny state machine driven by FAKE_WPA_* environment variables.
+#
+# Env:
+#   FAKE_STATE              state dir (required)
+#   FAKE_WPA_CALLS          call log path
+#   FAKE_WPA_EXPECT_P       expected -p value (optional hard check)
+#   FAKE_WPA_EXPECT_I       expected -i value (optional hard check)
+#   FAKE_WPA_LINK=up|down   initial (pre-select) connection state
+#   FAKE_WPA_PING=ok|fail   ping behaviour
+#   FAKE_WPA_COMPLETE_AFTER=N  status polls after select before COMPLETED (1=first)
+#   FAKE_ADD_ID=1           id returned by add_network
+#   FAKE_SCAN_RESULTS       file dumped by scan_results
+set -u
+
+FS=${FAKE_STATE:?FAKE_STATE not set}
+CALLS=${FAKE_WPA_CALLS:-}
+
+pdir=""
+iface=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p) pdir=${2:-}; shift 2 ;;
+        -i) iface=${2:-}; shift 2 ;;
+        -t) shift 2 ;;
+        *) break ;;
+    esac
+done
+cmd=${1:-}
+[ "$#" -gt 0 ] && shift
+
+if [ -n "${FAKE_WPA_EXPECT_P:-}" ] && [ "$pdir" != "$FAKE_WPA_EXPECT_P" ]; then
+    echo "fake wpa_cli: wrong -p [$pdir] (expected [$FAKE_WPA_EXPECT_P])" >&2
+    exit 4
+fi
+if [ -n "${FAKE_WPA_EXPECT_I:-}" ] && [ "$iface" != "$FAKE_WPA_EXPECT_I" ]; then
+    echo "fake wpa_cli: wrong -i [$iface]" >&2
+    exit 4
+fi
+if [ -n "$CALLS" ]; then
+    printf 'p=%s\ti=%s\t%s' "$pdir" "$iface" "$cmd" >>"$CALLS"
+    for _a in "$@"; do
+        printf '\t%s' "$_a" >>"$CALLS"
+    done
+    printf '\n' >>"$CALLS"
+fi
+
+_phase() { cat "$FS/wpa.phase" 2>/dev/null || echo none; }
+
+case "$cmd" in
+    ping)
+        if [ "${FAKE_WPA_PING:-ok}" = "fail" ]; then
+            echo "ping: command failed" >&2
+            exit 1
+        fi
+        echo PONG
+        ;;
+    status)
+        if [ "$(_phase)" = "selected" ]; then
+            _polls=$(( $(cat "$FS/wpa.polls" 2>/dev/null || echo 0) + 1 ))
+            printf '%s\n' "$_polls" >"$FS/wpa.polls"
+            _complete=${FAKE_WPA_COMPLETE_AFTER:-1}
+            if [ "$_polls" -ge "$_complete" ]; then
+                _target=$(cat "$FS/wpa.target" 2>/dev/null || echo target)
+                printf 'bssid=aa:bb:cc:dd:ee:01\nfreq=2412\nssid=%s\nid=1\nwpa_state=COMPLETED\n' "$_target"
+            else
+                printf 'wpa_state=DISCONNECTED\n'
+            fi
+        elif [ "${FAKE_WPA_LINK:-up}" = "up" ]; then
+            printf 'bssid=aa:bb:cc:dd:ee:00\nfreq=2412\nssid=Home Net\nid=0\nwpa_state=COMPLETED\n'
+        else
+            printf 'wpa_state=DISCONNECTED\n'
+        fi
+        ;;
+    signal_poll)
+        if [ "${FAKE_WPA_LINK:-up}" = "up" ] || [ "$(_phase)" = "selected" ]; then
+            echo "RSSI=-45"
+        else
+            echo "RSSI=0"
+        fi
+        ;;
+    scan_results)
+        if [ -n "${FAKE_SCAN_RESULTS:-}" ] && [ -r "$FAKE_SCAN_RESULTS" ]; then
+            cat "$FAKE_SCAN_RESULTS"
+        else
+            exit 1
+        fi
+        ;;
+    scan)
+        echo OK
+        ;;
+    add_network)
+        : >"$FS/wpa.added"
+        echo "${FAKE_ADD_ID:-1}"
+        ;;
+    set_network)
+        if [ "${2:-}" = "ssid" ]; then
+            _v=${3:-}
+            case "$_v" in
+                \"*\") _v=${_v#\"}; _v=${_v%\"} ;;
+            esac
+            printf '%s\n' "$_v" >"$FS/wpa.target"
+        fi
+        echo OK
+        ;;
+    select_network)
+        echo selected >"$FS/wpa.phase"
+        echo 0 >"$FS/wpa.polls"
+        echo OK
+        ;;
+    list_networks)
+        printf 'network id / ssid / bssid / flags\n'
+        printf '0\tHome Net\tany\t[ENABLED]\n'
+        if [ -f "$FS/wpa.added" ]; then
+            printf '1\t%s\tany\t[ENABLED]\n' "$(cat "$FS/wpa.target" 2>/dev/null)"
+        fi
+        ;;
+    disable_network|remove_network|save_config|reassociate|terminate)
+        echo OK
+        ;;
+    disconnect)
+        echo none >"$FS/wpa.phase"
+        echo OK
+        ;;
+    *)
+        echo "UNKNOWN_COMMAND $cmd" >&2
+        exit 1
+        ;;
+esac
+exit 0
