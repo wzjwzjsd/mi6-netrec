@@ -20,8 +20,7 @@ _NETREC_RUN_PRE=${NETREC_RUN:-/run}
 . "$_NETREC_ETC_PRE/netrec-devs.sh"
 # shellcheck disable=SC1091
 . "$_NETREC_ETC_PRE/netrec-fw.sh"
-# discovery results written by /init
-[ -r "$_NETREC_RUN_PRE/netrec.devs" ] && . "$_NETREC_RUN_PRE/netrec.devs"
+# R30 P2-2: /run/netrec.devs is parsed safely by netrec_misc_dev(); never source it.
 # R17: Wi-Fi scan/connect backend.  netrec-net.sh only needs the saved-profile
 # helpers (a GUI "wifi-connect" writes /cache/nura-wifi.conf, which the next
 # boot prefers over the built-in open-SSID config).  Optional: an older image
@@ -425,12 +424,12 @@ start_wifi() {
     # and the netrec.conf static address is the fallback; the stock open-SSID
     # path keeps the mandatory static IP unchanged.
     #
-    # R23 P1-15: if the saved profile fails (association or addressing), it is
-    # quarantined (<path>.bad) and the boot falls back to the built-in config
-    # in the same bring-up.  A bad saved profile can therefore never make the
-    # boot-time network permanently unreachable; if both configs fail,
-    # start_wifi returns 1 and the normal watchdog / fallback-to-Android flow
-    # continues.
+    # R23 P1-15 / R30 P0-2: if the saved profile fails (association or
+    # addressing), it is quarantined (<path>.bad), the boot-recovery BCB is
+    # written and recovery reboots so the next boot associates once with the
+    # built-in config.  The live supplicant is never terminated/restarted; if
+    # the BCB write or reboot fails, start_wifi returns 1 and the normal
+    # supervision / 180 s Android fallback continues.
     #
     # R28: association happens ONCE at boot with the selected config; a live
     # supplicant is never killed/restarted (firmware crash risk).  Home SSIDs
@@ -458,20 +457,57 @@ start_wifi() {
         if _wifi_try_saved "$_wpa_conf"; then
             return 0
         fi
-        log "wifi: saved profile FAILED ($_wpa_conf); falling back to default $_default_conf"
-        _wifi_quarantine_profile "$_wpa_conf" || true
-        _wpa_conf=$_default_conf
-        _saved_profile=0
-        # Boot-only: allow a graceful restart when the saved profile never
-        # associated.  There is no live Wi-Fi link to disturb in that case.
-        NETREC_WIFI_BOOT_FALLBACK=1
-        stage 6 "wifi: fallback: associate $NETREC_SSID_PRIMARY / $NETREC_SSID_SECONDARY"
-        log "wifi: fallback supplicant config $_wpa_conf"
+        log "wifi: saved profile FAILED ($_wpa_conf)"
+        if ! _wifi_quarantine_profile "$_wpa_conf"; then
+            log "wifi: cannot quarantine bad profile; keeping live supplicant untouched; 180s fallback continues"
+            return 1
+        fi
+        # R30 P0-2: never terminate/restart a live supplicant.  Quarantine the
+        # bad profile (above, so the next boot cannot loop on it), write the
+        # boot-recovery BCB and reboot.  The next boot has no saved profile and
+        # associates ONCE with the built-in default config.
+        log "wifi: bad saved profile quarantined -> boot-recovery BCB + reboot (no supplicant restart)"
+        _wifi_reboot_to_default
+        return 1
     fi
     if _wifi_try_default "$_wpa_conf"; then
         return 0
     fi
     log "wifi: FAILED with default config $_wpa_conf"
+    return 1
+}
+
+# R30 P0-2: reboot recovery so the next boot uses the default config after a
+# bad saved profile was quarantined.  Never kills/terminates the supplicant.
+# If the BCB write or reboot fails, logs it and returns 1 so /init supervision
+# can continue to the 180 s Android fallback.
+_wifi_reboot_to_default() {
+    if type _nw_write_boot_recovery >/dev/null 2>&1 &&
+       type _nw_reboot_recovery >/dev/null 2>&1; then
+        if ! _nw_write_boot_recovery; then
+            log "wifi: bad-profile BCB write FAILED; supplicant untouched; 180s fallback continues"
+            return 1
+        fi
+        if _nw_reboot_recovery; then
+            log "wifi: reboot -f returned after bad-profile fallback; supplicant untouched; 180s fallback continues"
+        else
+            log "wifi: reboot -f FAILED after bad-profile fallback; supplicant untouched; 180s fallback continues"
+        fi
+        return 1
+    fi
+    _wrd_misc=$(netrec_misc_dev 2>/dev/null) || _wrd_misc=""
+    if [ -z "$_wrd_misc" ] || [ ! -b "$_wrd_misc" ]; then
+        log "wifi: no verified misc device for bad-profile fallback; supplicant untouched; 180s fallback continues"
+        return 1
+    fi
+    if ! write_bcb "$_wrd_misc" "boot-recovery"; then
+        log "wifi: bad-profile BCB write FAILED; supplicant untouched; 180s fallback continues"
+        return 1
+    fi
+    sync
+    sleep 1
+    reboot -f
+    log "wifi: reboot -f returned after bad-profile fallback; supplicant untouched; 180s fallback continues"
     return 1
 }
 
@@ -505,12 +541,12 @@ mark_online() {
     status_set CHECK "online"
     # Clear the Android bootloader control block so a plain reboot returns to
     # the normal system instead of recovery (BCB stored in first 4 KiB of misc).
-    _misc=${DEV_MISC:-$NETREC_MISC_FALLBACK}
-    if [ -b "$_misc" ]; then
+    _misc=$(netrec_misc_dev 2>/dev/null) || _misc=""
+    if [ -n "$_misc" ] && [ -b "$_misc" ]; then
         log "online: clearing misc BCB on $_misc (was '$(read_bcb "$_misc")')"
         write_bcb "$_misc" "" && log "online: misc BCB cleared (reboot -> Android)"
     else
-        log "online: WAIT no misc device ($_misc) - cannot clear BCB"
+        log "online: WAIT no verified misc device - cannot clear BCB"
     fi
     dump_dmesg
     # POSIX (busybox ash) formatting of "22 2222" -> "22 or 2222"; the old

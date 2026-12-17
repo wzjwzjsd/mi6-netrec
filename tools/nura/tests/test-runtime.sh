@@ -151,7 +151,7 @@ EOF
 
     _rtpath="$RTBIN:$FIXBIN:$BASEPATH"
     export CASE NETREC_ETC="$CASE/etc" NETREC_RUN="$CASE/run" \
-        NETREC_ONLINE="$CASE/run/netrec.online" NETREC_PATH="$_rtpath" \
+        NETREC_CONSOLE=/dev/null NETREC_ONLINE="$CASE/run/netrec.online" NETREC_PATH="$_rtpath" \
         NETREC_LOG="$CASE/run/nura-netrec.log" NETREC_LOGFILE="nura-netrec.log" \
         NETREC_DLOG="$CASE/run/nura-dmesg.log" \
         NETREC_DEVS_FILE="$CASE/run/netrec.devs" \
@@ -330,11 +330,13 @@ case_supervision_live_retry() {
         netrec_supervision_tick; netrec_supervision_tick' \
         >"$CASE/tick.out" 2>"$CASE/tick.err" || true
     assert_file_has retry "$NETREC_LOG" "60s >= 60s -> retrying default Wi-Fi config (non-destructive)" || return 1
-    assert_file_has kept "$NETREC_LOG" "supplicant alive -> enable/select default network + reassociate (no kill/restart)" || return 1
-    assert_file_has enable "$RT_CALLS" "cmd=enable_network 0" || return 1
-    assert_file_has select "$RT_CALLS" "cmd=select_network 0" || return 1
+    assert_file_has kept "$NETREC_LOG" "supplicant alive -> reassociate only (no network switch)" || return 1
+    assert_not_has no_enable "$(cat "$RT_CALLS")" "cmd=enable_network" || return 1
+    assert_not_has no_select "$(cat "$RT_CALLS")" "cmd=select_network" || return 1
+    assert_not_has no_add "$(cat "$RT_CALLS")" "cmd=add_network" || return 1
     assert_file_has reassoc "$RT_CALLS" "cmd=reassociate" || return 1
     assert_not_has no_kill "$(cat "$RT_CALLS")" "killall wpa_supplicant" || return 1
+    assert_not_has no_term "$(cat "$RT_CALLS")" "cmd=terminate" || return 1
     assert_not_has no_start "$(cat "$RT_CALLS")" "wpa_supplicant -B" || return 1
     assert_file_has static "$FAKE_IP_STATE" "ip=192.168.2.240" || return 1
     assert_file_has log "$NETREC_LOG" "live supplicant reassociated" || return 1
@@ -434,7 +436,7 @@ case_gui_connect_no_misc() {
     _rc=$?
     assert_eq ctl_rc "$_rc" 1 || return 1
     assert_has ctl_fail "$_out" 'wifi-connect|fail|error=misc-write-failed' || return 1
-    assert_file_has profile "$WIFI_CACHE_CONF" 'ssid="NeighborNet"' || return 1
+    assert_no_file no_profile "$WIFI_CACHE_CONF" || return 1
     assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
 }
 
@@ -458,17 +460,44 @@ case_saved_bad_fallback() {
     : >"$CASE/wpa/wlan0"
     sh "$NETREC_NET" wifi >"$CASE/net.out" 2>"$CASE/net.err"
     _rc=$?
-    assert_eq net_rc "$_rc" 0 || { sed 's/^/      /' "$CASE/net.err" | tail -n 30; return 1; }
+    assert_eq net_rc "$_rc" 1 || { sed 's/^/      /' "$CASE/net.err" | tail -n 30; return 1; }
     assert_no_file saved_gone "$WIFI_CACHE_CONF" || return 1
     assert_file_has bad_renamed "$WIFI_CACHE_CONF.bad" "BadNet" || return 1
     assert_file_has fail_log "$NETREC_LOG" "saved profile FAILED to associate" || return 1
     assert_file_has quarantine "$NETREC_LOG" "quarantined bad saved profile" || return 1
     assert_file_has first_supp "$RT_CALLS" "wpa_supplicant -B -Dnl80211 -i wlan0 -c $WIFI_CACHE_CONF" || return 1
-    assert_file_has second_supp "$RT_CALLS" "wpa_supplicant -B -Dnl80211 -i wlan0 -c $CASE/etc/wpa_supplicant.conf" || return 1
+    # R30 P0-2: no terminate/restart and no second start in this boot
+    assert_not_has no_second_supp "$(cat "$RT_CALLS")" "wpa_supplicant -B -Dnl80211 -i wlan0 -c $CASE/etc/wpa_supplicant.conf" || return 1
+    assert_not_has no_term "$(cat "$RT_CALLS")" "cmd=terminate" || return 1
     assert_not_has no_kill "$(cat "$RT_CALLS")" "killall wpa_supplicant" || return 1
-    assert_file_has terminal "$NETREC_LOG" "UNASSOCIATED profile -> graceful terminate" || return 1
-    assert_file_has socket_rm "$NETREC_LOG" "removed stale supplicant socket $CASE/wpa/wlan0" || return 1
-    assert_file_has assoc "$NETREC_LOG" "wifi: IP 192.168.2.240/24 up" || return 1
+    assert_not_has no_pkill "$(cat "$RT_CALLS")" "pkill" || return 1
+    assert_not_has no_term_log "$(cat "$NETREC_LOG")" "graceful terminate" || return 1
+    # live supplicant ctrl socket is preserved
+    assert_file socket_kept "$CASE/wpa/wlan0" || return 1
+    assert_file_has bcb "$CASE/misc" "boot-recovery" || return 1
+    assert_file_has reboot "$FAKE_REBOOT_CALLS" "reboot -f" || return 1
+    assert_no_file no_online "$NETREC_ONLINE" || return 1
+}
+
+case_saved_bad_fallback_next_boot() {
+    rt_case_env "$CASE" || return 1
+    write_saved_profile "BadNet" "secret123"
+    sh "$NETREC_NET" wifi >"$CASE/net1.out" 2>"$CASE/net1.err" || true
+    assert_file_has bad_renamed "$WIFI_CACHE_CONF.bad" "BadNet" || return 1
+    assert_no_file saved_gone "$WIFI_CACHE_CONF" || return 1
+    # Simulate the next boot (fresh supplicant state): no saved profile ->
+    # associate ONCE with the built-in default config.
+    rm -f "$CASE/fake/wpa.running" "$CASE/fake/wpa.conf" "$CASE/fake/selected" \
+        "$CASE/wpa/wlan0" "$NETREC_ONLINE"
+    : >"$RT_CALLS"
+    : >"$FAKE_REBOOT_CALLS"
+    sh "$NETREC_NET" wifi >"$CASE/net2.out" 2>"$CASE/net2.err"
+    _rc=$?
+    assert_eq net_rc "$_rc" 0 || { sed 's/^/      /' "$CASE/net2.err" | tail -n 30; return 1; }
+    assert_file_has default_supp "$RT_CALLS" "wpa_supplicant -B -Dnl80211 -i wlan0 -c $CASE/etc/wpa_supplicant.conf" || return 1
+    assert_not_has no_saved_start "$(cat "$RT_CALLS")" "nura-wifi.conf" || return 1
+    assert_not_has no_reboot2 "$(cat "$FAKE_REBOOT_CALLS")" "reboot" || return 1
+    assert_file_has static_ip "$FAKE_IP_STATE" "ip=192.168.2.240" || return 1
     assert_file_has online_marker "$NETREC_ONLINE" '1' || return 1
 }
 
@@ -504,14 +533,21 @@ case_saved_both_fail() {
     rt_case_env "$CASE" 2 || return 1
     write_saved_profile "BadNet" "secret123"
     export FAKE_GOOD_SSIDS="HomeNet GoodNet" FAKE_SSH_LISTEN=0
+    # Boot 1: bad saved profile -> quarantine + BCB + reboot (no restart)
     sh "$NETREC_NET" wifi >"$CASE/net.out" 2>"$CASE/net.err"
     _rc=$?
     assert_eq net_rc "$_rc" 1 || return 1
     assert_file_has bad_renamed "$WIFI_CACHE_CONF.bad" "BadNet" || return 1
     assert_file_has fail_saved "$NETREC_LOG" "saved profile FAILED to associate" || return 1
-    assert_file_has fail_default "$NETREC_LOG" "FAILED with default config" || return 1
+    assert_file_has bcb "$CASE/misc" "boot-recovery" || return 1
+    assert_file_has reboot_wifi "$FAKE_REBOOT_CALLS" "reboot -f" || return 1
     assert_no_file no_marker "$NETREC_ONLINE" || return 1
     assert_not_has no_static_ip "$(cat "$FAKE_IP_STATE")" "192.168.2.240" || return 1
+    # Boot 2: default config also fails -> normal 180 s Android fallback
+    rm -f "$CASE/fake/wpa.running" "$CASE/fake/wpa.conf" "$CASE/fake/selected" \
+        "$CASE/wpa/wlan0"
+    sh "$NETREC_NET" wifi default >"$CASE/net2.out" 2>"$CASE/net2.err" || true
+    assert_file_has fail_default "$NETREC_LOG" "FAILED with default config" || return 1
     timeout 10 sh "$WATCHDOG" >"$CASE/wd.out" 2>"$CASE/wd.err" || true
     assert_file_has wd_fallback "$NETREC_LOG" "FALLBACK TO ANDROID" || return 1
     assert_file_has wd_reboot "$RT_STATE/reboot.log" "reboot -f" || return 1
@@ -553,6 +589,10 @@ case_wiring_syntax_and_timeout() {
     assert_file_has net_default_only "$NETREC_NET" "wifi default" || return 1
     assert_file_has net_start_once "$NETREC_NET" "netrec_wifi_start_once" || return 1
     assert_not_has net_no_kill "$(grep -v '^[[:space:]]*#' "$NETREC_NET")" "netrec_wifi_stop_supplicant" || return 1
+    assert_not_has net_no_bootfallback "$(grep -v '^[[:space:]]*#' "$NETREC_NET")" "NETREC_WIFI_BOOT_FALLBACK" || return 1
+    assert_not_has common_no_terminate "$(grep -v '^[[:space:]]*#' "$COMMON")" "terminate" || return 1
+    assert_not_has common_no_select "$(grep -v '^[[:space:]]*#' "$COMMON")" "select_network" || return 1
+    assert_not_has common_no_enable "$(grep -v '^[[:space:]]*#' "$COMMON")" "enable_network" || return 1
     assert_file_has wifi_boot_cmd "$NURA_DIR/netrec-wifi.sh" "WIFI_BOOT_CMD" || return 1
     for _f in "$COMMON" "$NETREC_NET" "$NURA_DIR/netrec-wifi.sh" "$WATCHDOG" \
               "$INIT" "$RTBIN/wpa_cli" "$RTBIN/iw" "$RTBIN/wpa_supplicant" \
@@ -575,18 +615,19 @@ t "R27 watchdog: associated + IPv4 but sshd down falls back" case_wd_assoc_ip_no
 t "R27 watchdog: sshd only (no IP) falls back" case_wd_ssh_only
 t "R27 watchdog: offline falls back" case_wd_offline
 t "R28 supervision: unassociated stale IPv4 flushed, no destructive retry yet" case_supervision_stale_flush
-t "R28 supervision: 60s live supplicant kept, reassociate + static IP (no kill/restart)" case_supervision_live_retry
+t "R30 supervision: 60s live supplicant kept, reassociate only (no select/enable/kill)" case_supervision_live_retry
 t "R28 supervision: 60s missing supplicant started once, no kill" case_supervision_absent_retry
 t "R28 supervision: retry once, 180s fallback sets reboot -f" case_supervision_180s_fallback
 t "R28 boot: stale ctrl socket cleaned when no daemon is running (no kill)" case_boot_stale_socket_cleanup
 t "R28 GUI wifi-connect: same SSID immediate ok + ONLINE + watchdog disarmed" case_gui_connect_same
 t "R28 GUI wifi-connect: different SSID saves profile + misc boot-recovery + reboot" case_gui_connect_reboot
-t "R28 GUI wifi-connect: no misc device -> error=misc-write-failed, no reboot" case_gui_connect_no_misc
+t "R30 GUI wifi-connect: no misc device -> error=misc-write-failed, no profile/reboot" case_gui_connect_no_misc
 t "R28 GUI wifi-disconnect: remove profile + misc boot-recovery + reboot" case_gui_disconnect
-t "R28 boot: bad saved profile -> .bad quarantine + graceful unassociated fallback" case_saved_bad_fallback
+t "R30 boot: bad saved profile -> .bad quarantine + BCB + reboot, no terminate/restart" case_saved_bad_fallback
+t "R30 boot: after bad-profile reboot next boot associates once with default config" case_saved_bad_fallback_next_boot
 t "R28 boot: saved home SSID uses static IP, no DHCP" case_saved_home_static
 t "R23/R28 saved good profile -> DHCP, kept, no fallback" case_saved_good_dhcp
-t "R28 both saved+default fail -> rc=1, no ONLINE, watchdog fallback" case_saved_both_fail
+t "R30 bad saved profile then default fail next boot -> rc=1, no ONLINE, watchdog fallback" case_saved_both_fail
 t "P2 mark_online: POSIX port banner + CHECK=online" case_posix_mark_online
 t "P2/R28 wiring: timeout 240, non-destructive helpers, syntax" case_wiring_syntax_and_timeout
 

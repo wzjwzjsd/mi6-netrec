@@ -20,6 +20,8 @@ NURA_DIR=$(cd "$TESTS_DIR/.." && pwd)
 LIB="$NURA_DIR/netrec-wifi.sh"
 CTL="$NURA_DIR/gui-netrec-ctl.sh"
 NETREC_NET="$NURA_DIR/netrec-net.sh"
+COMMON="$NURA_DIR/netrec-common.sh"
+INIT="$NURA_DIR/init"
 FIXBIN="$TESTS_DIR/fixtures/bin"
 FIXDATA="$TESTS_DIR/fixtures/data"
 TAB=$(printf '\t')
@@ -410,7 +412,8 @@ case_connect_no_misc() {
     rc=$?
     assert_eq connect_rc "$rc" 1 || return 1
     assert_has fail "$out" 'wifi-connect|fail|error=misc-write-failed' || return 1
-    assert_file_has profile_written "$WIFI_CACHE_CONF" 'ssid="Neighbor-2G"' || return 1
+    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
+    assert_no_file no_profile "$WIFI_CACHE_CONF" || return 1
     assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
 }
 
@@ -423,6 +426,148 @@ case_connect_profile_write_failed() {
     assert_eq connect_rc "$rc" 1 || return 1
     assert_has fail "$out" 'wifi-connect|fail|error=profile-write-failed' || return 1
     assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
+}
+
+case_connect_control_chars() {
+    setup_env
+    load_lib
+    evil=$(printf 'EvilNet\nctrl_interface=DIR=/tmp/owned\nnetwork={\n ssid="Rogue"\n key_mgmt=NONE\n}')
+    printf 'OLD-PROFILE\n' >"$WIFI_CACHE_CONF"
+    out=$(wifi_connect "$evil" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail_ssid "$out" 'wifi-connect|fail|error=bad-ssid' || return 1
+    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
+    assert_eq error "$(_nw_state_get "$WIFI_RUN/wifi.state" error)" bad-ssid || return 1
+    assert_file_has old_kept "$WIFI_CACHE_CONF" 'OLD-PROFILE' || return 1
+    assert_not no_inject "$(cat "$WIFI_CACHE_CONF")" 'ctrl_interface=DIR=/tmp/owned' || return 1
+    assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
+    out=$(wifi_connect "Neighbor-2G" WPA2 "$(printf 'pass\nctrl_interface=DIR=/tmp/owned')")
+    rc=$?
+    assert_eq psk_rc "$rc" 1 || return 1
+    assert_has fail_psk "$out" 'wifi-connect|fail|error=bad-psk' || return 1
+    assert_file_has old_kept2 "$WIFI_CACHE_CONF" 'OLD-PROFILE' || return 1
+    out=$(wifi_connect "$(printf 'Tab\tNet')" OPEN)
+    rc=$?
+    assert_eq tab_rc "$rc" 1 || return 1
+    assert_has fail_tab "$out" 'wifi-connect|fail|error=bad-ssid' || return 1
+    if _nw_write_wpa_conf "$CASE/etc/inject.conf" "$evil" OPEN "" profile; then
+        echo "direct profile writer accepted newline SSID"
+        return 1
+    fi
+    assert_no_file no_direct_profile "$CASE/etc/inject.conf" || return 1
+}
+
+case_connect_reboot_failed() {
+    setup_env
+    load_lib
+    fail_reboot="$CASE/fake/fail-reboot.sh"
+    cat >"$fail_reboot" <<'EOF'
+#!/bin/sh
+printf 'reboot %s\n' "$*" >>"${FAKE_REBOOT_CALLS:-/dev/null}"
+exit 1
+EOF
+    export WIFI_REBOOT_SCRIPT="$fail_reboot"
+    out=$(wifi_connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=reboot-failed' || return 1
+    assert_not "wifi_connect_ok" "$out" 'wifi-connect|ok|reboot=1' || return 1
+    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
+    assert_eq error "$(_nw_state_get "$WIFI_RUN/wifi.state" error)" reboot-failed || return 1
+    assert_file_has reboot_try "$FAKE_REBOOT_CALLS" '-f' || return 1
+    out=$(wifi_disconnect)
+    rc=$?
+    assert_eq disc_rc "$rc" 1 || return 1
+    assert_has disc_fail "$out" 'wifi-disconnect|fail|error=reboot-failed' || return 1
+    assert_eq disc_state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
+    assert_eq disc_error "$(_nw_state_get "$WIFI_RUN/wifi.state" error)" reboot-failed || return 1
+}
+
+case_misc_failure_preserves_state() {
+    setup_env
+    preset_ip 192.168.2.240 192.168.2.1
+    printf 'OLD-PROFILE\n' >"$WIFI_CACHE_CONF"
+    printf 'DEV_MISC=%s/no-such-misc\n' "$CASE" >"$NETREC_DEVS_FILE"
+    export MISC_PART_DEV='' MISC_PART='' NETREC_MISC_FALLBACK="$CASE/no-fallback"
+    load_lib
+    out=$(wifi_connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=misc-write-failed' || return 1
+    assert_file_has old_kept "$WIFI_CACHE_CONF" 'OLD-PROFILE' || return 1
+    if ls "$WIFI_CACHE_CONF".staged.* >/dev/null 2>&1; then
+        echo "staged profile left behind after misc failure"
+        return 1
+    fi
+    out=$(wifi_disconnect)
+    rc=$?
+    assert_eq disc_rc "$rc" 1 || return 1
+    assert_has disc_fail "$out" 'wifi-disconnect|fail|error=misc-write-failed' || return 1
+    assert_file_has old_kept2 "$WIFI_CACHE_CONF" 'OLD-PROFILE' || return 1
+    assert_file_has ip_kept "$FAKE_IP_STATE" 'ip=192.168.2.240' || return 1
+    assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
+}
+
+case_connect_wpa3_sae() {
+    setup_env
+    load_lib
+    out=$(wifi_connect "OnlyWPA3" WPA3 "secret123")
+    rc=$?
+    assert_eq wpa3_rc "$rc" 0 || return 1
+    assert_has wpa3_ok "$out" 'wifi-connect|ok|reboot=1' || return 1
+    assert_file_has wpa3_keymgmt "$WIFI_CACHE_CONF" 'key_mgmt=SAE' || return 1
+    assert_file_has wpa3_pmf "$WIFI_CACHE_CONF" 'ieee80211w=2' || return 1
+    assert_not "wpa3_not_psk" "$(cat "$WIFI_CACHE_CONF")" 'key_mgmt=WPA-PSK' || return 1
+    export WIFI_CACHE_CONF="$CASE/cache/nura-wifi-mixed.conf"
+    out=$(wifi_connect "MixedNet" "WPA2/WPA3" "secret123")
+    rc=$?
+    assert_eq mixed_rc "$rc" 0 || return 1
+    assert_file_has mixed_keymgmt "$WIFI_CACHE_CONF" 'key_mgmt=WPA-PSK SAE' || return 1
+    assert_file_has mixed_pmf "$WIFI_CACHE_CONF" 'ieee80211w=1' || return 1
+}
+
+case_misc_dev_safe_parse() {
+    setup_env
+    load_lib
+    # shellcheck disable=SC1090
+    . "$COMMON"
+    pwned="$CASE/pwned"
+    printf 'DEV_MISC=$(touch %s)\nDEV_CACHE=%s\n' "$pwned" "$CASE/misc" \
+        >"$NETREC_DEVS_FILE"
+    out=$(netrec_misc_dev 2>/dev/null)
+    rc=$?
+    assert_eq bad_dev_rc "$rc" 1 || return 1
+    assert_no_file no_exec "$pwned" || return 1
+    printf 'DEV_MISC=%s\nDEV_CACHE=%s\n' "$CASE/misc" "$CASE/misc" \
+        >"$NETREC_DEVS_FILE"
+    out=$(netrec_misc_dev 2>/dev/null)
+    rc=$?
+    assert_eq good_dev_rc "$rc" 0 || return 1
+    assert_eq good_dev "$out" "$CASE/misc" || return 1
+    # 4 MiB size check: a non-8192-sector device must be rejected
+    printf '4096\n' >"$CASE/sys/class/block/misc/size"
+    if netrec_misc_dev >/dev/null 2>&1; then
+        echo "netrec_misc_dev accepted a non-4 MiB device"
+        return 1
+    fi
+    # fallback device is validated against sysfs size as well
+    : >"$CASE/fb"
+    mkdir -p "$CASE/sys/class/block/fb"
+    printf '8192\n' >"$CASE/sys/class/block/fb/size"
+    export NETREC_MISC_FALLBACK="$CASE/fb"
+    printf 'DEV_MISC=%s/no-such\nDEV_CACHE=%s/no-such\n' "$CASE" "$CASE" \
+        >"$NETREC_DEVS_FILE"
+    out=$(netrec_misc_dev 2>/dev/null)
+    rc=$?
+    assert_eq fallback_rc "$rc" 0 || return 1
+    assert_eq fallback_dev "$out" "$CASE/fb" || return 1
+    printf '4096\n' >"$CASE/sys/class/block/fb/size"
+    if netrec_misc_dev >/dev/null 2>&1; then
+        echo "netrec_misc_dev accepted a non-4 MiB fallback"
+        return 1
+    fi
+    return 0
 }
 
 # ===========================================================================
@@ -513,17 +658,31 @@ case_syntax() {
     sh -n "$LIB" || return 1
     sh -n "$CTL" || return 1
     sh -n "$NETREC_NET" || return 1
+    sh -n "$COMMON" || return 1
+    sh -n "$INIT" || return 1
     for f in "$FIXBIN/iw" "$FIXBIN/wpa_cli" "$FIXBIN/wpa_supplicant" \
              "$FIXBIN/udhcpc" "$FIXBIN/ip" "$FIXBIN/pidof" \
-             "$FIXBIN/killall" "$FIXBIN/pkill" "$FIXBIN/reboot"; do
+             "$FIXBIN/killall" "$FIXBIN/pkill" "$FIXBIN/reboot" \
+             "$FIXBIN/sync"; do
         sh -n "$f" || return 1
     done
-    # R28: no dynamic wpa_cli connect and no destructive supplicant restart
-    _code=$(grep -v '^[[:space:]]*#' "$LIB")
-    assert_not no_dynamic "$(printf '%s' "$_code")" "add_network" || return 1
-    assert_not no_select "$(printf '%s' "$_code")" "select_network" || return 1
-    assert_not no_kill "$(printf '%s' "$_code")" "killall wpa_supplicant" || return 1
-    assert_not no_confflag "$(printf '%s' "$_code")" "WIFI_CONNECT_CONF" || return 1
+    # R30 P1-2: scan all device scripts (not only netrec-wifi.sh) for dynamic
+    # network switching and live-supplicant kill/restart/terminate/link-down.
+    for _sf in "$LIB" "$COMMON" "$NETREC_NET" "$INIT"; do
+        _code=$(grep -v '^[[:space:]]*#' "$_sf")
+        _bn=${_sf##*/}
+        assert_not "no_dynamic_$_bn" "$(printf '%s' "$_code")" "add_network" || return 1
+        assert_not "no_select_$_bn" "$(printf '%s' "$_code")" "select_network" || return 1
+        assert_not "no_enable_$_bn" "$(printf '%s' "$_code")" "enable_network" || return 1
+        assert_not "no_terminate_$_bn" "$(printf '%s' "$_code")" "terminate" || return 1
+        assert_not "no_killall_$_bn" "$(printf '%s' "$_code")" "killall wpa_supplicant" || return 1
+        assert_not "no_pkill_$_bn" "$(printf '%s' "$_code")" "pkill" || return 1
+        if printf '%s' "$_code" | grep -Eq 'ip[[:space:]]+link[[:space:]]+set[^#]*[[:space:]]down'; then
+            echo "ASSERT-NOT [no_link_down_$_bn]: ip link set ... down found in $_sf"
+            return 1
+        fi
+    done
+    assert_not no_confflag "$(grep -v '^[[:space:]]*#' "$LIB")" "WIFI_CONNECT_CONF" || return 1
 }
 
 # ===========================================================================
@@ -623,8 +782,13 @@ t "connect: same home SSID uses static IP, no DHCP" case_connect_home_static
 t "connect: protected AP without psk -> error=psk-required, no reboot" case_connect_psk_required
 t "connect: no wlan0 -> wifi-connect|fail|error=no-wlan0" case_connect_no_wlan0
 t "connect: invalid security -> error=bad-security" case_connect_bad_security
-t "connect: no misc device -> error=misc-write-failed, no reboot" case_connect_no_misc
+t "connect: no misc device -> error=misc-write-failed, no reboot, old profile kept" case_connect_no_misc
 t "connect: profile write failure -> error=profile-write-failed, no reboot" case_connect_profile_write_failed
+t "connect: CR/LF/control chars in SSID/PSK rejected, no profile injection" case_connect_control_chars
+t "connect/disconnect: reboot -f failure -> error=reboot-failed, state failed" case_connect_reboot_failed
+t "connect/disconnect: misc failure keeps saved profile + IPv4" case_misc_failure_preserves_state
+t "connect: WPA3/WPA2-WPA3 saved as SAE / WPA-PSK SAE (not WPA-PSK)" case_connect_wpa3_sae
+t "helpers: netrec_misc_dev parses netrec.devs safely + 4 MiB check" case_misc_dev_safe_parse
 t "disconnect: remove profile + misc boot-recovery + reboot" case_disconnect
 t "status: connected line (ssid/ip/gw/signal)" case_status_connected
 t "status: disconnected line (zeroed values)" case_status_disconnected

@@ -19,8 +19,8 @@ DLOG=${NETREC_DLOG:-/tmp/$NETREC_DMESG}
 # Prefer the framebuffer/VT console (console=tty1) for on-screen logs; the
 # kernel keeps the VT content and fbcon redraws it when the DRM panel comes up.
 # Fall back to /dev/console when no VT node exists.
-CONSOLE=/dev/tty1
-[ -c /dev/tty1 ] || CONSOLE=/dev/console
+CONSOLE=${NETREC_CONSOLE:-/dev/tty1}
+[ -c "$CONSOLE" ] || CONSOLE=/dev/console
 TTY=/dev/tty1
 STATUS=$NETREC_RUN/netrec.status
 ONLINE=$NETREC_RUN/netrec.online
@@ -212,37 +212,6 @@ netrec_flush_ip() {
     return 0
 }
 
-# Stop wpa_supplicant cleanly and remove leftover control sockets.
-# 2026-12-17 root cause of the failed restore: the old stop only ran killall
-# and immediately started a new supplicant; /run/wpa_supplicant/wlan0 (and
-# p2p-dev-wlan0) stayed behind, so the new supplicant refused to start:
-#   ctrl_iface exists and seems to be in use - cannot override it
-#   Delete '/run/wpa_supplicant/wlan0' manually
-netrec_wifi_stop_supplicant() {
-    _nws_iface=${NETREC_IFACE:-wlan0}
-    _nws_ctrl=$(netrec_wpa_ctrl_dir)
-    killall wpa_supplicant >/dev/null 2>&1 || pkill -x wpa_supplicant >/dev/null 2>&1 || true
-    _nws_w=0
-    while pidof wpa_supplicant >/dev/null 2>&1 && [ "$_nws_w" -lt 5 ]; do
-        sleep 1
-        _nws_w=$((_nws_w + 1))
-    done
-    if pidof wpa_supplicant >/dev/null 2>&1; then
-        log "wifi: supplicant still alive after 5s -> kill -9"
-        killall -9 wpa_supplicant >/dev/null 2>&1 || pkill -9 -x wpa_supplicant >/dev/null 2>&1 || true
-        sleep 1
-    fi
-    for _nws_sock in "$_nws_ctrl/$_nws_iface" "$_nws_ctrl/p2p-dev-$_nws_iface"; do
-        if [ -e "$_nws_sock" ]; then
-            rm -f "$_nws_sock" 2>/dev/null &&
-                log "wifi: removed stale supplicant socket $_nws_sock"
-        fi
-    done
-    rm -f "${NETREC_RUN:-/run}/wpa_supplicant.pid" 2>/dev/null || true
-    netrec_flush_ip
-    return 0
-}
-
 # Start wpa_supplicant with config $1 and wait for its control interface
 # (<=5 s).  Caller must have stopped the old process first.
 netrec_wifi_start_supplicant() {
@@ -325,23 +294,11 @@ netrec_wifi_start_once() {
         log "wifi: supplicant binary not found: $_nwso_bin"; return 1;
     }
     if netrec_wpa_ping; then
-        if [ "${NETREC_WIFI_BOOT_FALLBACK:-0}" = "1" ] &&
-           ! netrec_wpa_associated; then
-            # Boot-only exception: the saved profile never associated, so
-            # there is no live link to break.  Ask the daemon to terminate
-            # gracefully and clean its sockets before starting the default.
-            # Runtime/supervision paths never set this flag.
-            log "wifi: boot fallback from UNASSOCIATED profile -> graceful terminate (no link to lose)"
-            netrec_wpa_cli terminate >/dev/null 2>&1 || true
-            _nwso_t=0
-            while netrec_wpa_ping && [ "$_nwso_t" -lt 5 ]; do
-                sleep 1
-                _nwso_t=$((_nwso_t + 1))
-            done
-        else
-            log "wifi: supplicant already running - keeping it (R28 non-destructive)"
-            return 0
-        fi
+        # R30 P0-2: NEVER terminate/restart a live supplicant (firmware crash
+        # risk).  Keep it and let the caller's association wait / 180s
+        # fallback handle the failure.  Bad-profile fallback reboots instead.
+        log "wifi: supplicant already running - keeping it (R28/R30 non-destructive)"
+        return 0
     fi
     for _nwso_sock in "$_nwso_ctrl/$_nwso_iface" \
                       "$_nwso_ctrl/p2p-dev-$_nwso_iface"; do
@@ -366,39 +323,71 @@ netrec_wifi_start_once() {
 # restart it.  Returns 0 only when wpa_state reaches COMPLETED.
 netrec_wifi_retry_live() {
     _nwrl_to=${1:-${WIFI_ASSOC_TIMEOUT:-20}}
-    _nwso_dummy="" # keep names unique across POSIX sh (no local keyword)
-    netrec_wpa_cli enable_network 0 >/dev/null 2>&1 || true
-    netrec_wpa_cli select_network 0 >/dev/null 2>&1 || true
+    # R30 P0-1: never switch networks at runtime; reassociate the current one.
     netrec_wpa_cli reassociate >/dev/null 2>&1 || true
     netrec_wifi_wait_assoc "$_nwrl_to"
 }
 
 # Resolve the misc partition using the same priority as netrec-ctl:
 # /run/netrec.devs DEV_MISC -> MISC_PART_DEV -> MISC_PART -> well-known paths
-# -> 4 MiB sysfs scan -> NETREC_MISC_FALLBACK.
+# -> 4 MiB sysfs scan -> NETREC_MISC_FALLBACK.  R30 P2-2: parse the discovery
+# file with sed (never source arbitrary code) and validate every candidate
+# (including the fallback) as a 4 MiB misc partition.
+_netrec_misc_clean_path() {
+    _nmp=$1
+    [ -n "$_nmp" ] || return 1
+    case "$_nmp" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$_nmp" in
+        *..*|*[!A-Za-z0-9/_.-]*) return 1 ;;
+    esac
+    printf '%s' "$_nmp"
+}
+
+_netrec_misc_devs_get() { # $1 file  $2 key
+    _nmg=$(sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 | tr -d ' \r')
+    _netrec_misc_clean_path "$_nmg"
+}
+
+_netrec_misc_size() { # $1 candidate -> sector count (empty when unknown)
+    _nms_real=$1
+    if command -v readlink >/dev/null 2>&1; then
+        _nms_r=$(readlink -f "$1" 2>/dev/null)
+        [ -n "$_nms_r" ] && _nms_real=$_nms_r
+    fi
+    _nms_name=${_nms_real##*/}
+    for _nms_base in "${NETREC_SYS_BLOCK:-/sys/class/block}" /sys/class/block; do
+        if [ -r "$_nms_base/$_nms_name/size" ]; then
+            cat "$_nms_base/$_nms_name/size" 2>/dev/null
+            return 0
+        fi
+    done
+    return 1
+}
+
+_netrec_misc_ok() { # $1 candidate: must exist and be a 4 MiB (8192-sector) block partition
+    _nmo=$1
+    [ -n "$_nmo" ] || return 1
+    [ -e "$_nmo" ] || return 1
+    [ -d "$_nmo" ] && return 1
+    _nmo_sz=$(_netrec_misc_size "$_nmo") || _nmo_sz=""
+    [ -n "$_nmo_sz" ] && [ "$_nmo_sz" = "8192" ] || return 1
+    return 0
+}
+
 netrec_misc_dev() {
     _nmd_devs=${NETREC_DEVS_FILE:-${NETREC_RUN:-/run}/netrec.devs}
     _nmd_cache=""
     if [ -r "$_nmd_devs" ]; then
-        # shellcheck disable=SC1090
-        . "$_nmd_devs"
-        _nmd_cache=${DEV_CACHE:-}
+        _nmd_dm=$(_netrec_misc_devs_get "$_nmd_devs" DEV_MISC) || _nmd_dm=""
+        _nmd_cache=$(_netrec_misc_devs_get "$_nmd_devs" DEV_CACHE) || _nmd_cache=""
     fi
-    for _nmd_c in "${DEV_MISC:-}" "${MISC_PART_DEV:-}" "${MISC_PART:-}" \
+    for _nmd_c in "${_nmd_dm:-}" "${MISC_PART_DEV:-}" "${MISC_PART:-}" \
                   /dev/block/by-name/misc /dev/block/bootdevice/by-name/misc \
                   /dev/disk/by-partlabel/misc; do
-        [ -n "$_nmd_c" ] || continue
-        [ -e "$_nmd_c" ] || continue
-        [ -d "$_nmd_c" ] && continue
-        _nmd_sz=""
-        _nmd_name=${_nmd_c##*/}
-        for _nmd_base in "${NETREC_SYS_BLOCK:-/sys/class/block}" /sys/class/block; do
-            if [ -r "$_nmd_base/$_nmd_name/size" ]; then
-                _nmd_sz=$(cat "$_nmd_base/$_nmd_name/size" 2>/dev/null)
-                break
-            fi
-        done
-        if [ -z "$_nmd_sz" ] || [ "$_nmd_sz" = "8192" ]; then
+        if _netrec_misc_ok "$_nmd_c"; then
             printf '%s' "$_nmd_c"
             return 0
         fi
@@ -407,22 +396,36 @@ netrec_misc_dev() {
     case "$_nmd_cache" in
         sd*[0-9]) _nmd_lun=$(printf '%s' "${_nmd_cache##*/}" | sed 's/[0-9][0-9]*$//') ;;
     esac
-    for _nmd_base in "${NETREC_SYS_BLOCK:-/sys/class/block}" /sys/class/block; do
-        for _nmd_blk in "$_nmd_base"/sd*[0-9]*; do
-            [ -r "$_nmd_blk/size" ] || continue
-            [ "$(cat "$_nmd_blk/size" 2>/dev/null)" = "8192" ] || continue
-            _nmd_name=${_nmd_blk##*/}
-            if [ -n "$_nmd_lun" ]; then
-                case "$_nmd_name" in "$_nmd_lun"[0-9]*) ;; *) continue ;; esac
-            fi
-            _nmd_c=/dev/$_nmd_name
-            [ -e "$_nmd_c" ] || continue
-            printf '%s' "$_nmd_c"
-            return 0
-        done
+    _nmd_base=${NETREC_SYS_BLOCK:-/sys/class/block}
+    _nmd_cnt=0
+    _nmd_first=""
+    _nmd_same=""
+    for _nmd_blk in "$_nmd_base"/sd*[0-9]*; do
+        [ -r "$_nmd_blk/size" ] || continue
+        [ "$(cat "$_nmd_blk/size" 2>/dev/null)" = "8192" ] || continue
+        _nmd_name=${_nmd_blk##*/}
+        _nmd_c=/dev/$_nmd_name
+        _netrec_misc_ok "$_nmd_c" || continue
+        _nmd_cnt=$((_nmd_cnt + 1))
+        _nmd_first=$_nmd_c
+        if [ -n "$_nmd_lun" ]; then
+            _nmd_disk=$(printf '%s' "$_nmd_name" | sed 's/[0-9][0-9]*$//')
+            [ "$_nmd_disk" = "$_nmd_lun" ] && _nmd_same=$_nmd_c
+        fi
     done
-    [ -n "${NETREC_MISC_FALLBACK:-}" ] && [ -e "$NETREC_MISC_FALLBACK" ] &&
-        printf '%s' "$NETREC_MISC_FALLBACK" && return 0
+    if [ -n "$_nmd_same" ]; then
+        printf '%s' "$_nmd_same"
+        return 0
+    fi
+    if [ -z "$_nmd_lun" ] && [ "$_nmd_cnt" -eq 1 ]; then
+        printf '%s' "$_nmd_first"
+        return 0
+    fi
+    _nmd_fb=$(_netrec_misc_clean_path "${NETREC_MISC_FALLBACK:-}") || _nmd_fb=""
+    if _netrec_misc_ok "$_nmd_fb"; then
+        printf '%s' "$_nmd_fb"
+        return 0
+    fi
     return 1
 }
 
@@ -479,8 +482,9 @@ read_bcb() {
 # Not online (netrec_online_now):
 #   * unassociated wlan0 that still carries a stale IPv4 -> flush it (and log);
 #   * at >= 60 s  -> non-destructive retry: keep a live supplicant and only
-#     enable/select the default network + reassociate; if it is absent, start
-#     it ONCE with the default config.  Never kill/restart a live supplicant.
+#     reassociate the current network (never switch networks); if it is
+#     absent, start it ONCE with the default config.  Never kill/restart a
+#     live supplicant.
 #   * at >= 180 s -> clear the misc BCB and reboot -f into Android.
 # Returns 0 to keep supervising; returns 1 after the Android fallback was
 # triggered (only reached if `reboot -f` unexpectedly returns).
@@ -498,6 +502,7 @@ netrec_supervision_tick() {
         fi
         NETREC_SUPERVISE_LOST=0
         NETREC_SUPERVISE_RETRIED=0
+        NETREC_SUPERVISE_LAST=""
         return 0
     fi
 
@@ -510,7 +515,18 @@ netrec_supervision_tick() {
         netrec_flush_ip
     fi
 
-    _nst_lost=$((_nst_lost + _nst_interval))
+    # R30 P2-6: advance the offline clock by real wall time (the 60 s retry
+    # can block this tick for up to a minute, so adding a fixed 30 s drifted).
+    _nst_now=$(date +%s 2>/dev/null || echo 0)
+    _nst_elapsed=0
+    if [ -n "${NETREC_SUPERVISE_LAST:-}" ] && [ "$_nst_now" -gt 0 ]; then
+        _nst_elapsed=$((_nst_now - NETREC_SUPERVISE_LAST))
+    fi
+    if [ "$_nst_elapsed" -lt "$_nst_interval" ]; then
+        _nst_elapsed=$_nst_interval
+    fi
+    NETREC_SUPERVISE_LAST=$_nst_now
+    _nst_lost=$((_nst_lost + _nst_elapsed))
     log "supervision: NOT online for ${_nst_lost}s (assoc=$(netrec_wifi_associated && echo yes || echo no) ipv4=$(ip_any_assigned && echo yes || echo no) ssh=$(ssh_listening && echo yes || echo no))"
 
     if [ "$_nst_lost" -ge "$_nst_retry_after" ] && [ "$_nst_retried" = "0" ]; then
@@ -518,23 +534,12 @@ netrec_supervision_tick() {
         log "supervision: ${_nst_lost}s >= ${_nst_retry_after}s -> retrying default Wi-Fi config (non-destructive)"
         _nst_conf="${NETREC_ETC:-/etc/netrec}/wpa_supplicant.conf"
         if netrec_wpa_ping; then
-            # R28 P0: NEVER kill/restart a live supplicant.  Firmware crashes
-            # on wlan0 down / supplicant restart; ask the running daemon to
-            # re-associate its default network instead.
-            # If the live daemon already sits on a non-zero network id, only
-            # ask it to reassociate: selecting another vdev/network at runtime
-            # is exactly what crashed the WCN3990 firmware in device tests.
-            _nst_curid=$(netrec_wpa_cli status 2>/dev/null |
-                awk -F= '/^id=/{print $2; exit}')
-            if [ -n "$_nst_curid" ] && [ "$_nst_curid" != "0" ]; then
-                log "supervision: supplicant alive (id=$_nst_curid) -> reassociate only (no network switch)"
-                netrec_wpa_cli reassociate >/dev/null 2>&1 || true
-            else
-                log "supervision: supplicant alive -> enable/select default network + reassociate (no kill/restart)"
-                netrec_wpa_cli enable_network 0 >/dev/null 2>&1 || true
-                netrec_wpa_cli select_network 0 >/dev/null 2>&1 || true
-                netrec_wpa_cli reassociate >/dev/null 2>&1 || true
-            fi
+            # R30 P0-1: NEVER switch networks or kill/restart a live
+            # supplicant.  Dynamic network selection crashed the WCN3990
+            # firmware in device tests; only ask the current network to
+            # reassociate.
+            log "supervision: supplicant alive -> reassociate only (no network switch)"
+            netrec_wpa_cli reassociate >/dev/null 2>&1 || true
             if netrec_wifi_wait_assoc "$_nst_retry_timeout"; then
                 netrec_online_now || netrec_apply_static_ip || true
                 log "supervision: live supplicant reassociated (no firmware reset)"
@@ -555,7 +560,7 @@ netrec_supervision_tick() {
 
     if [ "$_nst_lost" -ge "$_nst_fallback_after" ]; then
         log "supervision: NOT online for ${_nst_lost}s >= ${_nst_fallback_after}s -> fallback to Android (clear misc BCB + reboot -f)"
-        _nst_misc=$(netrec_misc_dev 2>/dev/null) || _nst_misc="${DEV_MISC:-$NETREC_MISC_FALLBACK}"
+        _nst_misc=$(netrec_misc_dev 2>/dev/null) || _nst_misc=""
         if [ -b "$_nst_misc" ]; then
             if write_bcb "$_nst_misc" ""; then
                 log "supervision: misc BCB cleared on $_nst_misc (bootloader picks normal boot)"

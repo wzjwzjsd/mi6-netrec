@@ -1,0 +1,5 @@
+#!/bin/sh
+# fake `sync` for host tests — never flush host filesystems.
+# A global host sync can block for a long time on busy/network/container
+# mounts; device BCB writes still call the real sync before `reboot -f`.
+exit 0

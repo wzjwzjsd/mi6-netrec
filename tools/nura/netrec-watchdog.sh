@@ -23,8 +23,6 @@
 # shellcheck disable=SC1091
 . "${NETREC_ETC:-/etc/netrec}/netrec-common.sh"
 # shellcheck disable=SC1091
-. "${NETREC_ETC:-/etc/netrec}/netrec-devs.sh"
-[ -r "${NETREC_RUN:-/run}/netrec.devs" ] && . "${NETREC_RUN:-/run}/netrec.devs"
 
 _waited=0
 while [ "$_waited" -lt "$NETREC_TIMEOUT" ]; do
@@ -42,8 +40,8 @@ fi
 
 log "WATCHDOG: no online signal (ONLINE marker or wlan0 associated + IPv4 + sshd) after ${NETREC_TIMEOUT}s -> FALLBACK TO ANDROID"
 dump_dmesg
-_misc=${DEV_MISC:-$NETREC_MISC_FALLBACK}
-if [ -b "$_misc" ]; then
+_misc=$(netrec_misc_dev 2>/dev/null) || _misc=""
+if [ -n "$_misc" ] && [ -b "$_misc" ]; then
     log "watchdog: misc=$_misc bcb='$(read_bcb "$_misc")'"
     if write_bcb "$_misc" ""; then
         log "watchdog: misc BCB cleared (bootloader will pick normal boot)"
@@ -51,7 +49,7 @@ if [ -b "$_misc" ]; then
         log "watchdog: writing misc BCB FAILED"
     fi
 else
-    log "watchdog: misc device '$_misc' missing - plain reboot (bootloader may re-enter recovery)"
+    log "watchdog: no verified misc device - plain reboot (bootloader may re-enter recovery)"
 fi
 sync
 sleep 1
