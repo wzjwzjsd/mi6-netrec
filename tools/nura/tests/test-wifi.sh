@@ -1,20 +1,18 @@
 #!/bin/sh
-# test-wifi.sh — host-side unit tests for tools/nura/netrec-wifi.sh (R17 Wi-Fi
-# backend) and for the wifi-* subcommands of tools/nura/gui-netrec-ctl.sh.
+# test-wifi.sh — host-side unit tests for tools/nura/netrec-wifi.sh (R17 scan;
+# R28 Wi-Fi connect = save profile + recovery reboot) and for the wifi-*
+# subcommands of tools/nura/gui-netrec-ctl.sh.
 #
-# Everything runs on the host: fake iw / wpa_cli / udhcpc / ip are put first
-# in PATH (tests/fixtures/bin), the state dirs live in a temp dir, no root and
-# no real network interface is touched.
+# Everything runs on the host: fake iw / wpa_cli / wpa_supplicant / reboot /
+# pidof / killall / udhcpc / ip are first in PATH (fixtures/bin).  State dirs
+# live in a temp dir; no root, no network interface and no device is touched.
 #
 #   tools/nura/tests/test-wifi.sh
 #
-# Exit 0 = all tests passed.  Coverage: wpa_cli scan_results parsing (OPEN /
-# WEP / WPA / WPA2 / WPA2-WPA3 / WPA3, hidden SSID filter, duplicate-SSID
-# dedupe, SSID with spaces/special chars, dBm->percent, connected marker),
-# iw-scan fallback parsing, no-wlan0, connection state machine (open / psk /
-# wrong-password timeout), DHCP success, DHCP-failure -> static fallback,
-# status query, disconnect, wpa_cli -p/-i usage, saved-profile handling and
-# the netrec-ctl.sh protocol lines + legacy subcommands.
+# R28: wifi-connect never kills/restarts a live supplicant.  Same SSID returns
+# immediately; a different SSID writes /cache/nura-wifi.conf + misc
+# boot-recovery, syncs and reboots recovery so the next boot associates once
+# from the saved profile.
 set -u
 
 TESTS_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -48,7 +46,6 @@ bad() {
     printf 'FAIL  %s\n' "$1"
 }
 
-# t <name> <case function>
 t() {
     _tn=$1
     _tf=$2
@@ -59,7 +56,7 @@ t() {
         ok "$_tn"
     else
         bad "$_tn"
-        sed 's/^/      /' "$TMPBASE/.out" "$TMPBASE/.err" 2>/dev/null | head -n 50
+        sed 's/^/      /' "$TMPBASE/.out" "$TMPBASE/.err" 2>/dev/null | head -n 60
     fi
 }
 
@@ -97,12 +94,31 @@ assert_file_has() { # label file needle
     return 1
 }
 
+assert_no_file() { # label file
+    [ ! -e "$2" ] && return 0
+    printf 'ASSERT-NOFILE [%s]: unexpected file: %s\n' "$1" "$2"
+    return 1
+}
+
+wait_file_has() { # label file needle [loops]
+    _wf_i=0
+    _wf_n=${4:-100}
+    while [ "$_wf_i" -lt "$_wf_n" ]; do
+        grep -qF -- "$3" "$2" 2>/dev/null && return 0
+        sleep 0.05 2>/dev/null || sleep 1
+        _wf_i=$((_wf_i + 1))
+    done
+    printf 'ASSERT-WAIT [%s]: [%s] not found in %s\n' "$1" "$3" "$2"
+    return 1
+}
+
 # ---------------------------------------------------------------------------
-# per-test environment (fake PATH first, temp dirs, fake-* knobs)
+# per-test environment
 # ---------------------------------------------------------------------------
 setup_env() {
     mkdir -p "$CASE/run" "$CASE/sys/class/net/wlan0" "$CASE/etc" \
-        "$CASE/wpa" "$CASE/cache" "$CASE/fake" "$CASE/root/etc/netrec" "$CASE/bin"
+        "$CASE/wpa" "$CASE/cache" "$CASE/fake" "$CASE/root/etc/netrec" \
+        "$CASE/bin" "$CASE/sys/class/block/misc"
     cat >"$CASE/etc/netrec.conf" <<'CONF'
 NETREC_IP=192.168.2.240
 NETREC_PREFIX=24
@@ -110,10 +126,31 @@ NETREC_GW=192.168.2.1
 NETREC_DNS=192.168.2.1
 CONF
     cp "$CASE/etc/netrec.conf" "$CASE/root/etc/netrec/netrec.conf"
+    cat >"$CASE/etc/wpa_supplicant.conf" <<EOF
+ctrl_interface=DIR=$CASE/wpa
+update_config=0
+ap_scan=1
+
+network={
+    ssid="Home Net"
+    key_mgmt=NONE
+    priority=2
+}
+EOF
+    # fake misc partition (4 MiB = 8192 sectors) + discovery file
+    : >"$CASE/misc"
+    printf 'DEV_MISC=%s\nDEV_CACHE=%s\n' "$CASE/misc" "$CASE/misc" \
+        >"$CASE/fake/netrec.devs"
+    printf '8192\n' >"$CASE/sys/class/block/misc/size"
+
     export PATH="$FIXBIN:$PATH"
     export WIFI_IFACE=wlan0
     export WIFI_RUN="$CASE/run"
     export WIFI_SYSFS_ROOT="$CASE/sys"
+    export NETREC_SYS_BLOCK="$CASE/sys/class/block"
+    export NETREC_DEVS_FILE="$CASE/fake/netrec.devs"
+    export NETREC_MISC_FALLBACK="$CASE/no-such-misc"
+    unset MISC_PART_DEV MISC_PART DEV_MISC 2>/dev/null || true
     export WPA_CTRL_DIR="$CASE/wpa"
     export WPA_SUPPLICANT_BIN="$FIXBIN/wpa_supplicant"
     export WIFI_CACHE_CONF="$CASE/cache/nura-wifi.conf"
@@ -123,14 +160,14 @@ CONF
     export WIFI_LOG="$CASE/wifi.log"
     export WIFI_SAVE_CONFIG=1
     export WIFI_ASSOC_TIMEOUT=3
-    export WIFI_POLL_INTERVAL=0.1
-    export WIFI_CONNECT_DEADLINE=20
-    export WIFI_RESTORE_PREV_TIMEOUT=2
-    export WIFI_RESTORE_BOOT_TIMEOUT=2
+    export WIFI_POLL_INTERVAL=0.05
     export WIFI_SCAN_WAIT=1
     export WIFI_SCAN_BUDGET=5
     export WIFI_IW_SCAN_TIMEOUT=3
     export WIFI_DHCP_TRIES=5
+    export WIFI_DHCP_PAUSE=0
+    export WIFI_REBOOT_BIN="$FIXBIN/reboot"
+    export WIFI_REBOOT_SCRIPT="$FIXBIN/reboot"
     export FAKE_STATE="$CASE/fake"
     export FAKE_WPA_CALLS="$CASE/fake/wpa.calls"
     export FAKE_WPA_EXPECT_P="$CASE/wpa"
@@ -143,19 +180,19 @@ CONF
     export FAKE_IP_STATE="$CASE/fake/ip"
     export FAKE_UDHCPC_CALLS="$CASE/fake/udhcpc.calls"
     export FAKE_KILL_CALLS="$CASE/fake/kill.calls"
-    # R23 P0-2: the worker writes the ONLINE marker on a successful connect;
-    # keep it inside the per-case temp dir (the device default is /run/...).
+    export FAKE_REBOOT_CALLS="$CASE/fake/reboot.calls"
     export NETREC_ONLINE="$CASE/run/netrec.online"
-    export FAKE_WPA_PING=ok
+    export FAKE_WPA_PING=auto
     export FAKE_WPA_LINK=up
-    export FAKE_WPA_COMPLETE_AFTER=1
-    export FAKE_IW_SCAN_MODE=ok
     export FAKE_IW_LINK_MODE=connected
     export FAKE_UDHCPC_MODE=ok
     : >"$FAKE_WPA_CALLS"
     : >"$FAKE_UDHCPC_CALLS"
     : >"$FAKE_IP_STATE"
     : >"$FAKE_KILL_CALLS"
+    : >"$FAKE_REBOOT_CALLS"
+    # a supplicant is already associated with Home Net (boot state)
+    : >"$CASE/fake/wpa.running"
 }
 
 setup_ctl_env() {
@@ -175,7 +212,7 @@ preset_ip() { # $1 ip  $2 gw
 }
 
 # ===========================================================================
-# scanning
+# scanning (unchanged R17 behaviour)
 # ===========================================================================
 case_scan_wpa_results() {
     setup_env
@@ -205,6 +242,7 @@ case_scan_iw_fallback() {
     setup_env
     export FAKE_WPA_PING=fail
     export WPA_CTRL_DIR="$CASE/no-such-wpa"
+    rm -f "$CASE/fake/wpa.running"
     load_lib
     out=$(wifi_scan)
     rc=$?
@@ -234,6 +272,7 @@ case_scan_iw_failure() {
     export FAKE_WPA_PING=fail
     export FAKE_IW_SCAN_MODE=fail
     export WPA_CTRL_DIR="$CASE/no-such-wpa"
+    rm -f "$CASE/fake/wpa.running"
     load_lib
     out=$(wifi_scan)
     rc=$?
@@ -242,10 +281,12 @@ case_scan_iw_failure() {
 }
 
 # ===========================================================================
-# connection
+# R28 connect: same SSID fast path / save profile + reboot
 # ===========================================================================
-case_connect_open_ok() {
+case_connect_same_ssid() {
     setup_env
+    preset_ip 192.168.2.55 192.168.2.1
+    : >"$CASE/wpa/wlan0"
     load_lib
     out=$(wifi_connect "Home Net" OPEN)
     rc=$?
@@ -253,71 +294,91 @@ case_connect_open_ok() {
     assert_has ok "$out" 'wifi-connect|ok|ssid=Home Net|ip=192.168.2.55' || return 1
     assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" connected || return 1
     assert_eq ip "$(_nw_state_get "$WIFI_RUN/wifi.state" ip)" 192.168.2.55 || return 1
-    assert_eq ip_source "$(_nw_state_get "$WIFI_RUN/wifi.state" ip_source)" dhcp || return 1
-    assert_file_has ssid_set "$FAKE_WPA_CALLS" "set_network${TAB}1${TAB}ssid${TAB}\"Home Net\"" || return 1
-    assert_file_has key_mgmt_none "$FAKE_WPA_CALLS" "key_mgmt${TAB}NONE" || return 1
-    assert_file_has selected "$FAKE_WPA_CALLS" "select_network${TAB}1" || return 1
-    assert_file_has old_net_disabled "$FAKE_WPA_CALLS" "disable_network${TAB}0" || return 1
-    assert_file_has udhcpc_iface "$FAKE_UDHCPC_CALLS" "-i wlan0" || return 1
-    assert_file_has udhcpc_oneshot "$FAKE_UDHCPC_CALLS" "-n" || return 1
-    assert_file_has dhcp_nameserver "$WIFI_RESOLV_CONF" "nameserver 192.168.2.1" || return 1
-    assert_file_has profile_ssid "$WIFI_CACHE_CONF" 'ssid="Home Net"' || return 1
-    assert_file_has profile_keymgmt "$WIFI_CACHE_CONF" 'key_mgmt=NONE' || return 1
-    assert_eq profile_mode "$(stat -c %a "$WIFI_CACHE_CONF")" 600 || return 1
-    # R23 P0-2: GUI/connect success writes the ONLINE marker (watchdog disarm)
-    assert_file_has online_marker "$NETREC_ONLINE" '1' || return 1
+    assert_not no_scan "$(cat "$FAKE_WPA_CALLS")" "scan" || return 1
+    assert_not no_reassoc "$(cat "$FAKE_WPA_CALLS")" "reassociate" || return 1
+    assert_eq reboot_calls "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
+    assert_eq kill_calls "$(wc -l <"$FAKE_KILL_CALLS" | tr -d ' ')" 0 || return 1
+    assert_no_file no_profile "$WIFI_CACHE_CONF" || return 1
+    [ -f "$CASE/wpa/wlan0" ] || { printf 'ctrl socket was removed on same-SSID path\n'; return 1; }
+    assert_file_has online "$NETREC_ONLINE" '1' || return 1
+    assert_file_has log "$WIFI_LOG" "same SSID" || return 1
 }
 
-case_connect_psk_ok() {
+case_connect_saved_reboot() {
+    setup_env
+    load_lib
+    out=$(wifi_connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 0 || return 1
+    assert_has ok "$out" 'wifi-connect|ok|reboot=1' || return 1
+    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" connecting || return 1
+    assert_file_has message "$WIFI_RUN/wifi.state" "重启" || return 1
+    assert_file_has profile_ssid "$WIFI_CACHE_CONF" 'ssid="Neighbor-2G"' || return 1
+    assert_file_has profile_ctrl "$WIFI_CACHE_CONF" "ctrl_interface=DIR=$CASE/wpa" || return 1
+    assert_file_has profile_update "$WIFI_CACHE_CONF" 'update_config=0' || return 1
+    assert_file_has profile_open "$WIFI_CACHE_CONF" 'key_mgmt=NONE' || return 1
+    assert_eq profile_mode "$(stat -c %a "$WIFI_CACHE_CONF")" 600 || return 1
+    assert_file_has bcb "$CASE/misc" 'boot-recovery' || return 1
+    assert_eq bcb_size "$(wc -c <"$CASE/misc" | tr -d ' ')" 4096 || return 1
+    assert_file_has reboot "$FAKE_REBOOT_CALLS" '-f' || return 1
+    assert_not no_kill "$(cat "$FAKE_KILL_CALLS")" "killall" || return 1
+    assert_not no_dynamic "$(cat "$FAKE_WPA_CALLS")" "add_network" || return 1
+    assert_not no_select "$(cat "$FAKE_WPA_CALLS")" "select_network" || return 1
+    assert_eq starts "$(cat "$CASE/fake/wpa.starts" 2>/dev/null || echo 0)" 0 || return 1
+    assert_file_has log "$WIFI_LOG" "wrote 'boot-recovery'" || return 1
+}
+
+case_connect_wpa2_psk() {
     setup_env
     load_lib
     psk="pa ss'w&rd1"
     out=$(wifi_connect "Neighbor-2G" WPA2 "$psk")
     rc=$?
     assert_eq connect_rc "$rc" 0 || return 1
-    assert_has ok "$out" 'wifi-connect|ok|ssid=Neighbor-2G|ip=192.168.2.55' || return 1
-    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" connected || return 1
-    assert_file_has psk_set "$FAKE_WPA_CALLS" "psk${TAB}\"$psk\"" || return 1
-    assert_file_has key_mgmt_psk "$FAKE_WPA_CALLS" "key_mgmt${TAB}WPA-PSK" || return 1
+    assert_has ok "$out" 'wifi-connect|ok|reboot=1' || return 1
     assert_file_has profile_psk "$WIFI_CACHE_CONF" "psk=\"$psk\"" || return 1
     assert_file_has profile_keymgmt "$WIFI_CACHE_CONF" 'key_mgmt=WPA-PSK' || return 1
     assert_eq profile_mode "$(stat -c %a "$WIFI_CACHE_CONF")" 600 || return 1
+    assert_eq reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 1 || return 1
 }
 
-case_connect_timeout() {
+case_connect_escaping() {
     setup_env
-    export FAKE_WPA_COMPLETE_AFTER=999
-    export WIFI_ASSOC_TIMEOUT=2
     load_lib
-    out=$(wifi_connect "Neighbor-2G" WPA2 "wrong-password")
+    out=$(wifi_connect 'Cafe "Guest" & Bar' WPA2 'pa"ss\word')
     rc=$?
-    assert_eq connect_rc "$rc" 1 || return 1
-    assert_has fail "$out" 'wifi-connect|fail|error=assoc-timeout' || return 1
-    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
-    assert_eq error "$(_nw_state_get "$WIFI_RUN/wifi.state" error)" assoc-timeout || return 1
-    assert_file_has cleanup "$FAKE_WPA_CALLS" "remove_network${TAB}1" || return 1
+    assert_eq connect_rc "$rc" 0 || return 1
+    assert_has ok "$out" 'wifi-connect|ok|reboot=1' || return 1
+    assert_file_has escaped_ssid "$WIFI_CACHE_CONF" 'ssid="Cafe \"Guest\" & Bar"' || return 1
+    assert_file_has escaped_psk "$WIFI_CACHE_CONF" 'psk="pa\"ss\\word"' || return 1
+    assert_eq profile_ssid "$(_nw_profile_ssid "$WIFI_CACHE_CONF")" 'Cafe "Guest" & Bar' || return 1
 }
 
-case_connect_dhcp_fail_static_fallback() {
+case_connect_home_static() {
     setup_env
-    cat >"$NETREC_CONF" <<'CONF'
-NETREC_IP=10.1.2.3
-NETREC_PREFIX=24
-NETREC_GW=10.1.2.1
-NETREC_DNS=10.1.2.1
-CONF
-    export FAKE_UDHCPC_MODE=fail
+    export NETREC_STATIC_SSIDS="Home Net"
     load_lib
+    # same-SSID path: no IP yet -> apply the home static address without
+    # touching the supplicant
     out=$(wifi_connect "Home Net" OPEN)
     rc=$?
     assert_eq connect_rc "$rc" 0 || return 1
-    assert_has ok "$out" 'wifi-connect|ok|ssid=Home Net|ip=10.1.2.3' || return 1
-    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" connected || return 1
-    assert_eq ip "$(_nw_state_get "$WIFI_RUN/wifi.state" ip)" 10.1.2.3 || return 1
+    assert_has ok "$out" 'wifi-connect|ok|ssid=Home Net|ip=192.168.2.240' || return 1
     assert_eq ip_source "$(_nw_state_get "$WIFI_RUN/wifi.state" ip_source)" static || return 1
-    assert_file_has fake_ip "$FAKE_IP_STATE" 'ip=10.1.2.3' || return 1
-    assert_file_has fake_gw "$FAKE_IP_STATE" 'gw=10.1.2.1' || return 1
-    assert_file_has static_nameserver "$WIFI_RESOLV_CONF" "nameserver 10.1.2.1" || return 1
+    assert_eq udhcpc_not_used "$(wc -l <"$FAKE_UDHCPC_CALLS" | tr -d ' ')" 0 || return 1
+    assert_file_has static_ip "$FAKE_IP_STATE" 'ip=192.168.2.240' || return 1
+    assert_file_has static_nameserver "$WIFI_RESOLV_CONF" "nameserver 192.168.2.1" || return 1
+}
+
+case_connect_psk_required() {
+    setup_env
+    load_lib
+    out=$(wifi_connect "Neighbor-2G" WPA2)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=psk-required' || return 1
+    assert_no_file no_profile "$WIFI_CACHE_CONF" || return 1
+    assert_eq reboots "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
 }
 
 case_connect_no_wlan0() {
@@ -330,14 +391,38 @@ case_connect_no_wlan0() {
     assert_has fail "$out" 'wifi-connect|fail|error=no-wlan0' || return 1
 }
 
-case_connect_psk_required() {
+case_connect_bad_security() {
     setup_env
     load_lib
-    out=$(wifi_connect "Neighbor-2G" WPA2)
+    out=$(wifi_connect "Home Net" NOT-A-SEC)
     rc=$?
     assert_eq connect_rc "$rc" 1 || return 1
-    assert_has fail "$out" 'wifi-connect|fail|error=psk-required' || return 1
-    assert_eq no_wpa_calls "$(wc -l <"$FAKE_WPA_CALLS" | tr -d ' ')" 0 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=bad-security' || return 1
+    assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" failed || return 1
+}
+
+case_connect_no_misc() {
+    setup_env
+    printf 'DEV_MISC=%s/no-such-misc\n' "$CASE" >"$NETREC_DEVS_FILE"
+    export MISC_PART_DEV='' MISC_PART='' NETREC_MISC_FALLBACK="$CASE/no-fallback"
+    load_lib
+    out=$(wifi_connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=misc-write-failed' || return 1
+    assert_file_has profile_written "$WIFI_CACHE_CONF" 'ssid="Neighbor-2G"' || return 1
+    assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
+}
+
+case_connect_profile_write_failed() {
+    setup_env
+    export WIFI_CACHE_CONF="/proc/netrec-wifi-unwritable.conf"
+    load_lib
+    out=$(wifi_connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq connect_rc "$rc" 1 || return 1
+    assert_has fail "$out" 'wifi-connect|fail|error=profile-write-failed' || return 1
+    assert_eq no_reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 0 || return 1
 }
 
 # ===========================================================================
@@ -365,12 +450,18 @@ case_status_disconnected() {
 case_disconnect() {
     setup_env
     preset_ip 192.168.2.240 192.168.2.1
+    printf 'old\n' >"$WIFI_CACHE_CONF"
+    printf 'bad\n' >"$WIFI_CACHE_CONF.bad"
     load_lib
     out=$(wifi_disconnect)
-    assert_has ok "$out" 'wifi-disconnect|ok' || return 1
+    assert_has ok "$out" 'wifi-disconnect|ok|reboot=1' || return 1
+    assert_no_file profile_removed "$WIFI_CACHE_CONF" || return 1
+    assert_no_file bad_removed "$WIFI_CACHE_CONF.bad" || return 1
+    assert_file_has bcb "$CASE/misc" 'boot-recovery' || return 1
+    assert_eq reboot_calls "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 1 || return 1
     assert_eq state "$(_nw_state_get "$WIFI_RUN/wifi.state" state)" disconnected || return 1
-    assert_file_has ip_cleared "$FAKE_IP_STATE" 'ip=' || return 1
-    assert_file_has wpa_disconnect "$FAKE_WPA_CALLS" "disconnect" || return 1
+    assert_not no_wpa_disconnect "$(cat "$FAKE_WPA_CALLS")" "disconnect" || return 1
+    assert_not no_ip_flush "$(cat "$FAKE_IP_STATE")" "ip=192.168.2.240" || return 1
 }
 
 case_wpa_quoting() {
@@ -381,6 +472,9 @@ case_wpa_quoting() {
     assert_eq passphrase "$(_nw_psk_arg 'pass phrase')" '"pass phrase"' || return 1
     hex=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     assert_eq raw_hex "$(_nw_psk_arg "$hex")" "$hex" || return 1
+    _nw_write_wpa_conf "$CASE/etc/hex.conf" "HexAP" WPA2 "$hex" connect || return 1
+    assert_file_has hex_psk "$CASE/etc/hex.conf" "psk=$hex" || return 1
+    assert_eq hex_conf_mode "$(stat -c %a "$CASE/etc/hex.conf")" 600 || return 1
 }
 
 case_saved_profile_lookup() {
@@ -390,7 +484,7 @@ case_saved_profile_lookup() {
         echo "saved profile reported although none exists"
         return 1
     fi
-    wifi_connect "Home Net" OPEN >/dev/null || return 1
+    wifi_connect "Neighbor-2G" OPEN >/dev/null || return 1
     path=$(wifi_saved_conf_path)
     assert_eq saved_path "$path" "$WIFI_CACHE_CONF" || return 1
     printf 'garbage\n' >"$WIFI_CACHE_CONF"
@@ -400,14 +494,36 @@ case_saved_profile_lookup() {
     fi
 }
 
+case_profile_ssid_helpers() {
+    setup_env
+    load_lib
+    _nw_write_wpa_conf "$WIFI_CACHE_CONF" 'Cafe "Guest" & Bar' WPA2 'secret' profile || return 1
+    assert_eq parsed "$(_nw_profile_ssid "$WIFI_CACHE_CONF")" 'Cafe "Guest" & Bar' || return 1
+    export NETREC_STATIC_SSIDS='Cafe'
+    if _nw_ssid_is_static 'Cafe "Guest" & Bar'; then
+        echo "space-containing SSID must not match a whitespace-separated static list"
+        return 1
+    fi
+    export NETREC_STATIC_SSIDS='Neighbor-2G'
+    _nw_ssid_is_static 'Neighbor-2G' || return 1
+}
+
 case_syntax() {
     setup_env
     sh -n "$LIB" || return 1
     sh -n "$CTL" || return 1
     sh -n "$NETREC_NET" || return 1
-    for f in "$FIXBIN/iw" "$FIXBIN/wpa_cli" "$FIXBIN/udhcpc" "$FIXBIN/ip"; do
+    for f in "$FIXBIN/iw" "$FIXBIN/wpa_cli" "$FIXBIN/wpa_supplicant" \
+             "$FIXBIN/udhcpc" "$FIXBIN/ip" "$FIXBIN/pidof" \
+             "$FIXBIN/killall" "$FIXBIN/pkill" "$FIXBIN/reboot"; do
         sh -n "$f" || return 1
     done
+    # R28: no dynamic wpa_cli connect and no destructive supplicant restart
+    _code=$(grep -v '^[[:space:]]*#' "$LIB")
+    assert_not no_dynamic "$(printf '%s' "$_code")" "add_network" || return 1
+    assert_not no_select "$(printf '%s' "$_code")" "select_network" || return 1
+    assert_not no_kill "$(printf '%s' "$_code")" "killall wpa_supplicant" || return 1
+    assert_not no_confflag "$(printf '%s' "$_code")" "WIFI_CONNECT_CONF" || return 1
 }
 
 # ===========================================================================
@@ -421,27 +537,37 @@ case_ctl_wifi_scan() {
     assert_has first "$out" 'wifi|Home Net|-30|100|OPEN|2412|1' || return 1
     assert_has done "$out" 'wifi-scan|done|count=8' || return 1
     assert_file_has scan_state "$CASE/run/wifi.scan.state" 'state=done' || return 1
-    assert_file_has scan_count "$CASE/run/wifi.scan.state" 'count=8' || return 1
 }
 
-case_ctl_wifi_connect_status() {
+case_ctl_wifi_connect_same() {
     setup_ctl_env
+    preset_ip 192.168.2.55 192.168.2.1
     out=$(sh "$CTL" wifi-connect "Home Net" OPEN)
     rc=$?
-    assert_eq ctl_connect_rc "$rc" 0 || return 1
+    assert_eq ctl_rc "$rc" 0 || return 1
     assert_has ok "$out" 'wifi-connect|ok|ssid=Home Net|ip=192.168.2.55' || return 1
-    assert_file_has connect_state "$CASE/run/wifi.state" 'state=connected' || return 1
+    assert_file_has state "$CASE/run/wifi.state" 'state=connected' || return 1
     out2=$(sh "$CTL" wifi-status)
-    assert_eq status_line "$out2" \
+    assert_eq status "$out2" \
         'wifi-status|connected=1|ssid=Home Net|ip=192.168.2.55|gw=192.168.2.1|signal=75' || return 1
+}
+
+case_ctl_wifi_connect_reboot() {
+    setup_ctl_env
+    out=$(sh "$CTL" wifi-connect "Neighbor-2G" OPEN)
+    rc=$?
+    assert_eq ctl_rc "$rc" 0 || return 1
+    assert_has ok "$out" 'wifi-connect|ok|reboot=1' || return 1
+    assert_file_has profile "$WIFI_CACHE_CONF" 'ssid="Neighbor-2G"' || return 1
+    assert_eq reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 1 || return 1
 }
 
 case_ctl_wifi_disconnect() {
     setup_ctl_env
-    preset_ip 192.168.2.240 192.168.2.1
     out=$(sh "$CTL" wifi-disconnect)
     assert_has ok "$out" 'wifi-disconnect|ok' || return 1
     assert_file_has state "$CASE/run/wifi.state" 'state=disconnected' || return 1
+    assert_eq reboot "$(wc -l <"$FAKE_REBOOT_CALLS" | tr -d ' ')" 1 || return 1
 }
 
 case_ctl_legacy_status() {
@@ -476,7 +602,7 @@ case_ctl_backend_missing() {
 # ===========================================================================
 # run
 # ===========================================================================
-echo "== netrec-wifi host unit tests =="
+echo "== netrec-wifi host unit tests (R28 save-profile + reboot connect) =="
 echo "   lib : $LIB"
 echo "   ctl : $CTL"
 echo "   sh  : $(command -v sh)"
@@ -489,21 +615,27 @@ t "scan: wpa_cli scan_results parsing (security/dBm%/dedupe/hidden/spaces/connec
 t "scan: iw-scan fallback parsing (BSS blocks, RSN/Privacy/WPA3)" case_scan_iw_fallback
 t "scan: no wlan0 -> wifi-scan|fail|error=no-wlan0" case_scan_no_wlan0
 t "scan: iw scan failure -> wifi-scan|fail|error=scan-failed" case_scan_iw_failure
-t "connect: OPEN AP succeeds, DHCP IP, profile saved 0600, old network disabled" case_connect_open_ok
-t "connect: WPA2-PSK with spaces/specials in psk, profile saved" case_connect_psk_ok
-t "connect: wrong password -> 20s state-machine timeout + cleanup" case_connect_timeout
-t "connect: DHCP failure -> netrec.conf static fallback" case_connect_dhcp_fail_static_fallback
+t "connect: same SSID immediate ok (no probe/restart/reboot/profile)" case_connect_same_ssid
+t "connect: different SSID saves OPEN profile 0600 + misc boot-recovery + reboot" case_connect_saved_reboot
+t "connect: WPA2-PSK saved profile with psk/key_mgmt" case_connect_wpa2_psk
+t "connect: SSID/PSK escaping in saved profile" case_connect_escaping
+t "connect: same home SSID uses static IP, no DHCP" case_connect_home_static
+t "connect: protected AP without psk -> error=psk-required, no reboot" case_connect_psk_required
 t "connect: no wlan0 -> wifi-connect|fail|error=no-wlan0" case_connect_no_wlan0
-t "connect: protected AP without psk -> error=psk-required" case_connect_psk_required
+t "connect: invalid security -> error=bad-security" case_connect_bad_security
+t "connect: no misc device -> error=misc-write-failed, no reboot" case_connect_no_misc
+t "connect: profile write failure -> error=profile-write-failed, no reboot" case_connect_profile_write_failed
+t "disconnect: remove profile + misc boot-recovery + reboot" case_disconnect
 t "status: connected line (ssid/ip/gw/signal)" case_status_connected
 t "status: disconnected line (zeroed values)" case_status_disconnected
-t "disconnect: wpa_cli disconnect + IP flush + state file" case_disconnect
-t "helpers: wpa_supplicant quoting + 64-hex psk handling" case_wpa_quoting
+t "helpers: wpa_supplicant quoting + 64-hex psk raw key in config" case_wpa_quoting
 t "helpers: saved profile lookup (missing/corrupt/valid)" case_saved_profile_lookup
-t "syntax: sh -n for netrec-wifi.sh / ctl / netrec-net.sh / fixtures" case_syntax
+t "helpers: saved profile SSID parsing + static SSID list" case_profile_ssid_helpers
+t "syntax: sh -n for netrec-wifi/ctl/netrec-net + fixtures; no dynamic/destructive path" case_syntax
 t "ctl: wifi-scan protocol + scan state file" case_ctl_wifi_scan
-t "ctl: wifi-connect then wifi-status protocol" case_ctl_wifi_connect_status
-t "ctl: wifi-disconnect protocol" case_ctl_wifi_disconnect
+t "ctl: wifi-connect same SSID + wifi-status protocol" case_ctl_wifi_connect_same
+t "ctl: wifi-connect different SSID -> saved profile + reboot=1" case_ctl_wifi_connect_reboot
+t "ctl: wifi-disconnect protocol (reboot)" case_ctl_wifi_disconnect
 t "ctl: legacy status subcommand unchanged" case_ctl_legacy_status
 t "ctl: unknown command exit 2 and usage lists wifi-*" case_ctl_unknown_command
 t "ctl: backend missing -> wifi-scan|fail|error=wifi-backend-missing" case_ctl_backend_missing

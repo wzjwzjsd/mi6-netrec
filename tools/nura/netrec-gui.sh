@@ -407,7 +407,15 @@ _detect() {
         DET_NAME="(override)"
         DET_SRC="override"
         DET_SCORE=999
-        if [ -e "$TOUCH" ]; then
+        # Resolve the node under DEV_ROOT so sandboxed tests / alternate
+        # devtmpfs roots do not consult the host's real /dev/input.
+        _ov_path=$TOUCH
+        case "$TOUCH" in
+            /dev/input/*)
+                [ "$DEV_ROOT" = "/dev" ] ||
+                    _ov_path="$DEV_ROOT/input/${TOUCH##*/}" ;;
+        esac
+        if [ -e "$_ov_path" ]; then
             log "touch: using NETREC_TOUCH=$TOUCH (override, node present)"
         else
             log "touch: using NETREC_TOUCH=$TOUCH (override, WARNING: node missing)"

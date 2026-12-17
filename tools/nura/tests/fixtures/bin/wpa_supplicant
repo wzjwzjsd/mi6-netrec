@@ -1,0 +1,67 @@
+#!/bin/sh
+# fake `wpa_supplicant` for tools/nura/tests/test-wifi.sh (R27 config-restart
+# flow).  Records the start, checks for stale control sockets like the real
+# daemon ("ctrl_iface exists and seems to be in use"), writes $FAKE_STATE/
+# wpa.conf + wpa.running and (re)creates the ctrl socket file.
+#
+# Env:
+#   FAKE_STATE                    state dir (required)
+#   FAKE_WPA_START_FAIL_TIMES=N   fail the first N starts (default 0)
+#   FAKE_WPA_STRICT_SOCKET=1      fail when $ctrl/<iface> already exists
+#                                 (default 1: proves socket cleanup before start)
+set -u
+
+FS=${FAKE_STATE:?FAKE_STATE not set}
+conf=""
+pidfile=""
+iface=${FAKE_IFACE:-wlan0}
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -c) conf=${2:-}; shift 2 ;;
+        -P) pidfile=${2:-}; shift 2 ;;
+        -i) iface=${2:-}; shift 2 ;;
+        *) shift ;;
+    esac
+done
+
+starts_file="$FS/wpa.starts"
+_n=$(( $(cat "$starts_file" 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "$_n" >"$starts_file"
+printf '%s\n' "$conf" >>"$FS/wpa.start.confs"
+
+fail_times=${FAKE_WPA_START_FAIL_TIMES:-0}
+if [ "$_n" -le "$fail_times" ]; then
+    echo "fake wpa_supplicant: simulated start failure #$_n" >&2
+    exit 1
+fi
+
+# ctrl_interface from the config (DIR=<dir> form used by netrec)
+ctrl=""
+if [ -r "$conf" ]; then
+    ctrl=$(sed -n 's/^[[:space:]]*ctrl_interface=DIR=//p' "$conf" 2>/dev/null | head -n 1)
+    [ -n "$ctrl" ] || ctrl=$(sed -n 's/^[[:space:]]*ctrl_interface=//p' "$conf" 2>/dev/null | head -n 1)
+fi
+if [ "${FAKE_WPA_STRICT_SOCKET:-1}" = "1" ] && [ -n "$ctrl" ]; then
+    for _sock in "$ctrl/$iface" "$ctrl/p2p-dev-$iface"; do
+        if [ -e "$_sock" ]; then
+            echo "ctrl_iface exists and seems to be in use - cannot override it" >&2
+            echo "Delete '$_sock' manually" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ -n "$conf" ]; then
+    printf '%s\n' "$conf" >"$FS/wpa.conf"
+fi
+if [ -n "$pidfile" ]; then
+    printf '%s\n' "$$" >"$pidfile" 2>/dev/null || true
+fi
+echo 0 >"$FS/wpa.polls"
+rm -f "$FS/wpa.reassoc" "$FS/wpa.disconnected"
+: >"$FS/wpa.running"
+if [ -n "$ctrl" ] && [ -d "$ctrl" ]; then
+    : >"$ctrl/$iface"
+fi
+printf 'fake wpa_supplicant: -c %s\n' "${conf:-none}"
+exit 0

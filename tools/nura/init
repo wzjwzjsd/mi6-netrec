@@ -6,8 +6,9 @@
 # (default 240, /etc/netrec/netrec.conf), netrec-watchdog clears the Android
 # bootloader control block (misc partition, first 4 KiB) and forces a reboot
 # back into the normal Android system, so a broken recovery image cannot lock
-# us out (no USB/fastboot).  "Online" = ONLINE marker OR (wlan0 usable IPv4 AND
-# sshd listening); see netrec_is_online() in netrec-common.sh.
+# us out (no USB/fastboot).  "Online" (R27) = ONLINE marker OR a real online
+# link: wlan0 ASSOCIATED + usable IPv4 + sshd listening; see netrec_is_online()
+# in netrec-common.sh.  A stale IPv4 on a dead supplicant never counts.
 #
 # Persistent debug channel: /cache/nura-netrec.log + /cache/nura-dmesg.log
 # (cache = Android ext4 /dev/sda16, 256 MiB, mountable from mainline).
@@ -87,7 +88,7 @@ dump_dmesg
 
 # ------------------------------------------------------------- watchdog ---
 /etc/netrec/netrec-watchdog.sh &
-log "watchdog: armed (${NETREC_TIMEOUT}s deadline for ONLINE or wlan0 IP + sshd)"
+log "watchdog: armed (${NETREC_TIMEOUT}s deadline for ONLINE or wlan0 associated + IPv4 + sshd)"
 
 # --------------------------------------------------------------- /cache ---
 stage 1 "mount /cache (ext4, Android sda16)"
@@ -174,10 +175,10 @@ dump_dmesg
 # ------------------------------------------------------------- networking --
 stage 3 "network bring-up (qrtr/rmtfs/ath10k/wpa/sshd)"
 /etc/netrec/netrec-net.sh full
-if netrec_is_online; then
-    log "init: online confirmed (ONLINE marker or wlan0 IP + sshd), entering supervision loop"
+if netrec_online_now; then
+    log "init: online confirmed (wlan0 associated + IPv4 + sshd), entering supervision loop"
 else
-    log "init: network NOT online; watchdog will fall back to Android at deadline"
+    log "init: network NOT online (assoc+IPv4+sshd incomplete); supervision will retry at 60s and fall back to Android at 180s"
 fi
 
 # ------------------------------------------------------------- touch GUI --
@@ -202,8 +203,12 @@ if type netrec_ssh_publish >/dev/null 2>&1; then
 fi
 
 # Keep logs/dmesg fresh in /cache, keep sshd alive, refresh status.
-_net_lost=0
-_net_retry_done=0
+# R28: the network supervision state is kept by netrec_supervision_tick()
+# (netrec-common.sh): real online check (associated + IPv4 + sshd), stale-IP
+# flush, NON-DESTRUCTIVE default-Wi-Fi retry at 60s (no kill/restart of a live
+# supplicant), Android fallback at 180s.
+NETREC_SUPERVISE_LOST=0
+NETREC_SUPERVISE_RETRIED=0
 while :; do
     sleep 30
     dmesg >"$DLOG" 2>/dev/null
@@ -224,25 +229,11 @@ while :; do
         sleep 1
     fi
 
-    # network watchdog: never leave the recovery without an IP (e.g. after a
-    # failed Wi-Fi connect from the GUI).  Retry the default config once, then
-    # fall back to Android so the device can always be reached via adb again.
-    if ip -4 addr show dev "$NETREC_IFACE" 2>/dev/null | grep -q "inet "; then
-        _net_lost=0
-        _net_retry_done=0
-    else
-        _net_lost=$((_net_lost + 30))
-        log "supervision: no IPv4 on $NETREC_IFACE for ${_net_lost}s"
-        if [ "$_net_lost" -ge 60 ] && [ "$_net_retry_done" = "0" ]; then
-            _net_retry_done=1
-            log "supervision: retrying default Wi-Fi config"
-            timeout 60 /etc/netrec/netrec-net.sh wifi >/dev/null 2>&1 || true
-        fi
-        if [ "$_net_lost" -ge 180 ]; then
-            log "supervision: network lost for 180s -> reboot to Android (fallback)"
-            _misc=${DEV_MISC:-$NETREC_MISC_FALLBACK}
-            [ -b "$_misc" ] && dd if=/dev/zero of="$_misc" bs=4096 count=1 2>/dev/null && sync
-            reboot -f
-        fi
+    # Network supervision: never leave the recovery unreachable (e.g. after a
+    # failed Wi-Fi connect or a dead supplicant with a stale IPv4).  Uses the
+    # real online check; retries the default config at 60s; falls back to
+    # Android at 180s so the device can always be reached via adb again.
+    if ! netrec_supervision_tick; then
+        log "supervision: Android fallback reboot returned - continuing supervision"
     fi
 done

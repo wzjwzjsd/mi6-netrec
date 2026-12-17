@@ -1,20 +1,21 @@
 #!/bin/sh
 # fake `wpa_cli` for tools/nura/tests/test-wifi.sh — host fixture, never
-# touches a real supplicant.  It validates that the library always passes
+# touches a real supplicant.  Validates that the library always passes
 # `-p <ctrl dir> -i <iface>` (without -p real wpa_cli fails with
 # "Failed to connect to non-global ctrl_ifname"), records every call and runs
 # a tiny state machine driven by FAKE_WPA_* environment variables.
 #
-# Env:
-#   FAKE_STATE              state dir (required)
-#   FAKE_WPA_CALLS          call log path
-#   FAKE_WPA_EXPECT_P       expected -p value (optional hard check)
-#   FAKE_WPA_EXPECT_I       expected -i value (optional hard check)
-#   FAKE_WPA_LINK=up|down   initial (pre-select) connection state
-#   FAKE_WPA_PING=ok|fail   ping behaviour
-#   FAKE_WPA_COMPLETE_AFTER=N  status polls after select before COMPLETED (1=first)
-#   FAKE_ADD_ID=1           id returned by add_network
-#   FAKE_SCAN_RESULTS       file dumped by scan_results
+# R27 flow: wifi-connect no longer uses add_network/select_network; it writes a
+# config and restarts wpa_supplicant.  Status is therefore derived from the
+# config the fake supplicant recorded in $FAKE_STATE/wpa.conf:
+#   FAKE_BAD_SSIDS="ssid1 ssid2"   never associate with these SSIDs
+#   FAKE_WPA_COMPLETE_AFTER=N      status polls before COMPLETED (default 1;
+#                                  999 simulates a wrong password / timeout)
+#   FAKE_WPA_REASSOC_HELPS=1       `reassociate` makes the target associate
+#   FAKE_WPA_LINK=up|down          legacy status when no supplicant config
+#   FAKE_WPA_PING=auto|ok|fail     ping: auto = PONG only if wpa.running
+#   FAKE_SCAN_RESULTS              file dumped by scan_results
+#   FAKE_ADD_ID etc. are gone on purpose: any dynamic command fails loudly.
 set -u
 
 FS=${FAKE_STATE:?FAKE_STATE not set}
@@ -49,35 +50,80 @@ if [ -n "$CALLS" ]; then
     printf '\n' >>"$CALLS"
 fi
 
-_phase() { cat "$FS/wpa.phase" 2>/dev/null || echo none; }
+conf_ssid() {
+    [ -r "$1" ] || return 0
+    awk '
+        /^[[:space:]]*ssid=/ {
+            v = $0
+            sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v)
+            sub(/[[:space:]]*$/, "", v)
+            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+            gsub(/\\"/, "\"", v)
+            print v
+            exit
+        }' "$1" 2>/dev/null
+}
+
+bad_ssid() {
+    _bs=$1
+    [ -n "$_bs" ] || return 1
+    for _b in ${FAKE_BAD_SSIDS:-}; do
+        [ "$_b" = "$_bs" ] && return 0
+    done
+    return 1
+}
+
+status_emit() {
+    if [ "$1" = "COMPLETED" ]; then
+        printf 'bssid=aa:bb:cc:dd:ee:01\nfreq=2412\nssid=%s\nid=0\nwpa_state=COMPLETED\n' "$2"
+        printf '%s\n' "$2" >"$FS/wpa.current_ssid" 2>/dev/null || true
+    else
+        printf 'wpa_state=DISCONNECTED\n'
+        rm -f "$FS/wpa.current_ssid" 2>/dev/null || true
+    fi
+}
 
 case "$cmd" in
     ping)
-        if [ "${FAKE_WPA_PING:-ok}" = "fail" ]; then
+        if [ "${FAKE_WPA_PING:-auto}" = "fail" ]; then
             echo "ping: command failed" >&2
             exit 1
         fi
-        echo PONG
+        if [ -f "$FS/wpa.running" ] || [ "${FAKE_WPA_PING:-auto}" = "ok" ]; then
+            echo PONG
+            exit 0
+        fi
+        exit 1
         ;;
     status)
-        if [ "$(_phase)" = "selected" ]; then
+        if [ -f "$FS/wpa.disconnected" ]; then
+            status_emit DISCONNECTED ""
+            exit 0
+        fi
+        if [ -f "$FS/wpa.running" ] && [ -r "$FS/wpa.conf" ]; then
+            _ssid=$(conf_ssid "$(cat "$FS/wpa.conf" 2>/dev/null)")
             _polls=$(( $(cat "$FS/wpa.polls" 2>/dev/null || echo 0) + 1 ))
             printf '%s\n' "$_polls" >"$FS/wpa.polls"
-            _complete=${FAKE_WPA_COMPLETE_AFTER:-1}
-            if [ "$_polls" -ge "$_complete" ]; then
-                _target=$(cat "$FS/wpa.target" 2>/dev/null || echo target)
-                printf 'bssid=aa:bb:cc:dd:ee:01\nfreq=2412\nssid=%s\nid=1\nwpa_state=COMPLETED\n' "$_target"
+            _after=${FAKE_WPA_COMPLETE_AFTER:-1}
+            if bad_ssid "$_ssid"; then
+                status_emit DISCONNECTED ""
+            elif [ "${FAKE_WPA_REASSOC_HELPS:-0}" = "1" ] && [ -f "$FS/wpa.reassoc" ]; then
+                status_emit COMPLETED "$_ssid"
+            elif [ "$_polls" -ge "$_after" ]; then
+                status_emit COMPLETED "$_ssid"
             else
-                printf 'wpa_state=DISCONNECTED\n'
+                status_emit DISCONNECTED ""
             fi
-        elif [ "${FAKE_WPA_LINK:-up}" = "up" ]; then
-            printf 'bssid=aa:bb:cc:dd:ee:00\nfreq=2412\nssid=Home Net\nid=0\nwpa_state=COMPLETED\n'
+            exit 0
+        fi
+        if [ -f "$FS/wpa.running" ] && [ "${FAKE_WPA_LINK:-up}" = "up" ]; then
+            status_emit COMPLETED "Home Net"
         else
-            printf 'wpa_state=DISCONNECTED\n'
+            status_emit DISCONNECTED ""
         fi
         ;;
     signal_poll)
-        if [ "${FAKE_WPA_LINK:-up}" = "up" ] || [ "$(_phase)" = "selected" ]; then
+        if [ "${FAKE_WPA_LINK:-up}" = "up" ] || [ -f "$FS/wpa.running" ]; then
             echo "RSSI=-45"
         else
             echo "RSSI=0"
@@ -93,37 +139,14 @@ case "$cmd" in
     scan)
         echo OK
         ;;
-    add_network)
-        : >"$FS/wpa.added"
-        echo "${FAKE_ADD_ID:-1}"
-        ;;
-    set_network)
-        if [ "${2:-}" = "ssid" ]; then
-            _v=${3:-}
-            case "$_v" in
-                \"*\") _v=${_v#\"}; _v=${_v%\"} ;;
-            esac
-            printf '%s\n' "$_v" >"$FS/wpa.target"
+    reassociate)
+        if [ "${FAKE_WPA_REASSOC_HELPS:-0}" = "1" ]; then
+            : >"$FS/wpa.reassoc"
         fi
-        echo OK
-        ;;
-    select_network)
-        echo selected >"$FS/wpa.phase"
-        echo 0 >"$FS/wpa.polls"
-        echo OK
-        ;;
-    list_networks)
-        printf 'network id / ssid / bssid / flags\n'
-        printf '0\tHome Net\tany\t[ENABLED]\n'
-        if [ -f "$FS/wpa.added" ]; then
-            printf '1\t%s\tany\t[ENABLED]\n' "$(cat "$FS/wpa.target" 2>/dev/null)"
-        fi
-        ;;
-    disable_network|remove_network|save_config|reassociate|terminate)
         echo OK
         ;;
     disconnect)
-        echo none >"$FS/wpa.phase"
+        : >"$FS/wpa.disconnected"
         echo OK
         ;;
     *)

@@ -3,8 +3,16 @@
 RT=${RT_STATE:-}
 [ -n "${RT_CALLS:-}" ] && printf 'pkill %s\n' "$*" >>"$RT_CALLS"
 if [ -n "$RT" ]; then
-    case "$*" in
-        *wpa_supplicant*) rm -f "$RT/wpa.running" ;;
+    case " $* " in
+        *" wpa_supplicant "*)
+            if [ "${FAKE_KILL_STUBBORN:-0}" = "1" ]; then
+                case " $* " in
+                    *" -9 "*) rm -f "$RT/wpa.running" ;;
+                esac
+            else
+                rm -f "$RT/wpa.running"
+            fi
+            ;;
     esac
 fi
 exit 0

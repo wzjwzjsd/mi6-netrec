@@ -1,6 +1,6 @@
 #!/bin/sh
 # netrec-wifi.sh — Nura netrec recovery Wi-Fi scan/connect/disconnect/status
-# backend (R17).  Sourced by:
+# backend (R17; R28 = save profile + recovery reboot).  Sourced by:
 #   * /usr/share/netrec/netrec-ctl.sh  (GUI bridge, an install of
 #     tools/nura/gui-netrec-ctl.sh) — the touch GUI only calls that script;
 #   * /etc/netrec/netrec-net.sh        (boot bring-up: uses a saved profile);
@@ -13,15 +13,16 @@
 #   wifi_scan                     scan APs, write $WIFI_RUN/wifi.scan.state +
 #                                 .results, print the netrec-ctl protocol lines
 #   wifi_connect <ssid> <sec> [psk]
-#                                 spawn the background worker, wait for the
-#                                 result, print "wifi-connect|ok|...|fail|..."
-#                                 On success (and when a failed attempt restores
-#                                 the previous network with an IP) the ONLINE
-#                                 marker is written so netrec-watchdog disarms
-#                                 (R23 P0-2).  A failed attempt reports state=
-#                                 failed immediately, then restores in the
-#                                 background worker.
-#   wifi_disconnect               disconnect + drop IP, print "wifi-disconnect|ok"
+#                                 R28: same SSID as the live association ->
+#                                 immediate ok (no scan, no supplicant change,
+#                                 no reboot); different SSID -> validate and
+#                                 save /cache/nura-wifi.conf, write misc
+#                                 boot-recovery, sync, `reboot -f`, print
+#                                 "wifi-connect|ok|reboot=1".  The next recovery
+#                                 boot associates once from the saved profile.
+#   wifi_disconnect               remove the saved profile, write misc
+#                                 boot-recovery, sync, `reboot -f` back to the
+#                                 default config; print "wifi-disconnect|ok|reboot=1"
 #   wifi_status                   print the one-line wifi-status protocol record
 #   wifi_saved_conf_path          echo /cache/nura-wifi.conf if a usable saved
 #                                 profile exists (used by netrec-net.sh)
@@ -39,10 +40,11 @@
 #   wifi-status:
 #     wifi-status|connected=0|1|ssid=<...>|ip=<...>|gw=<...>|signal=<pct>
 #   wifi-connect:
-#     wifi-connect|ok|ssid=<...>|ip=<...>
+#     wifi-connect|ok|ssid=<...>|ip=<...>          (same SSID, already online)
+#     wifi-connect|ok|reboot=1                     (saved + rebooting)
 #     wifi-connect|fail|error=<token>
 #   wifi-disconnect:
-#     wifi-disconnect|ok
+#     wifi-disconnect|ok|reboot=1
 #   security in {OPEN,WEP,WPA,WPA2,WPA2/WPA3,WPA3}; signal_pct maps
 #   -90 dBm .. -30 dBm to 0 .. 100 (clamped).
 #
@@ -63,13 +65,15 @@
 #   WIFI_RESOLV_CONF=/etc/resolv.conf
 #   WIFI_LOG=/cache/nura-wifi.log (or /tmp/nura-wifi.log)
 #   WIFI_SAVE_CONFIG=1             0 = never persist the profile
-#   WIFI_ASSOC_TIMEOUT=20          seconds to wait for wpa_state=COMPLETED
-#   WIFI_POLL_INTERVAL=1           seconds between status polls
-#   WIFI_CONNECT_DEADLINE=55       seconds the ctl caller waits for the worker
-#   WIFI_RESTORE_PREV_TIMEOUT=12   seconds restore waits for the previous net
-#   WIFI_RESTORE_BOOT_TIMEOUT=15   seconds restore waits after supplicant restart
-#   WIFI_BOOT_CONF=<dir>/wpa_supplicant.conf  built-in open-SSID config used by
-#                                  restore (default ${NETREC_ETC:-/etc/netrec}/...)
+#   NETREC_DEVS_FILE=/run/netrec.devs  discovery file with DEV_MISC (preferred)
+#   MISC_PART_DEV / MISC_PART  misc partition overrides from netrec.conf
+#   NETREC_MISC_FALLBACK=/dev/sda9     last-resort misc device
+#   NETREC_SYS_BLOCK=/sys/class/block sysfs root used to size-check misc
+#   WIFI_REBOOT_BIN=reboot            command used for `reboot -f` (test hook)
+#   WIFI_REBOOT_SCRIPT=               optional sh script run instead of reboot
+#   WIFI_BOOT_CMD=boot-recovery       BCB command written to misc before reboot
+#   WIFI_ASSOC_TIMEOUT=20             boot-path association timeout (netrec-net)
+#   WIFI_POLL_INTERVAL=1              seconds between status polls
 #   NETREC_ONLINE=/run/netrec.online  ONLINE marker path written on success;
 #                                  $ONLINE (from netrec-common.sh) wins if set.
 #                                  The GUI ctl runs this library without
@@ -84,13 +88,23 @@
 #
 # The scan prefers `wpa_cli scan_results` (tab separated, flags carry the
 # security type) and falls back to parsing `iw dev <if> scan` BSS blocks.
-# Connection uses wpa_cli add_network/set_network/select_network; a successful
-# connect saves the profile for the next recovery boot (netrec-net.sh prefers
-# it over /etc/netrec/wpa_supplicant.conf).
-# R23 P0-2: a successful connect writes the ONLINE marker (see _nw_mark_online)
-# even when this file is used by the touch GUI (gui-netrec-ctl.sh), which does
-# not source netrec-common.sh.  netrec-watchdog.sh additionally accepts
-# "usable IPv4 + sshd listening" as an online signal.
+#
+# R28 connect flow (2026-12-17 device evidence: switching Wi-Fi at runtime
+# crashes ath10k/WCN3990 — kill/restart supplicant, ip link down and dynamic
+# add_network/select_network all produce "firmware crashed!" + WMI -108):
+#   1. if the target SSID is already associated -> write ONLINE + state=connected
+#      and return immediately; never scan, never touch the supplicant;
+#   2. otherwise validate the arguments and atomically write /cache/nura-wifi.conf
+#      (valid wpa_supplicant config, chmod 600; OPEN=key_mgmt NONE;
+#      WPA2=psk+key_mgmt WPA-PSK; quotes/backslashes escaped);
+#   3. write wifi.state=connecting, write `boot-recovery` to the first 4 KiB of
+#      the misc partition, sync and `reboot -f`; the ctl caller gets
+#      "wifi-connect|ok|reboot=1" immediately;
+#   4. on the next recovery boot netrec-net.sh associates ONCE from the saved
+#      profile; HOME SSIDs (NETREC_STATIC_SSIDS) use the static .240 address,
+#      other APs use DHCP with a static fallback; bad profiles are quarantined.
+# No runtime supplicant restart exists in this library any more; the 60s /init
+# retry in netrec-common.sh is non-destructive as well.
 
 # ---------------------------------------------------------------------------
 # defaults / init
@@ -107,9 +121,10 @@ _nw_init() {
     WIFI_SAVE_CONFIG=${WIFI_SAVE_CONFIG:-1}
     WIFI_ASSOC_TIMEOUT=${WIFI_ASSOC_TIMEOUT:-20}
     WIFI_POLL_INTERVAL=${WIFI_POLL_INTERVAL:-1}
-    WIFI_CONNECT_DEADLINE=${WIFI_CONNECT_DEADLINE:-55}
-    WIFI_RESTORE_PREV_TIMEOUT=${WIFI_RESTORE_PREV_TIMEOUT:-12}
-    WIFI_RESTORE_BOOT_TIMEOUT=${WIFI_RESTORE_BOOT_TIMEOUT:-15}
+    WIFI_REBOOT_BIN=${WIFI_REBOOT_BIN:-reboot}
+    WIFI_BOOT_CMD=${WIFI_BOOT_CMD:-boot-recovery}
+    NETREC_DEVS_FILE=${NETREC_DEVS_FILE:-/run/netrec.devs}
+    NETREC_SYS_BLOCK=${NETREC_SYS_BLOCK:-${WIFI_SYSFS_ROOT:-/sys}/class/block}
     WIFI_SCAN_WAIT=${WIFI_SCAN_WAIT:-4}
     WIFI_SCAN_BUDGET=${WIFI_SCAN_BUDGET:-15}
     WIFI_IW_SCAN_TIMEOUT=${WIFI_IW_SCAN_TIMEOUT:-10}
@@ -313,7 +328,7 @@ _nw_is_connected() {
         [ "$_nw_st" = "COMPLETED" ]
         return
     fi
-    iw dev "$WIFI_IFACE" link 2>/dev/null | grep -q '^Connected'
+    iw dev "$WIFI_IFACE" link 2>/dev/null | grep -q 'Connected to'
 }
 
 _nw_current_signal_pct() {
@@ -364,40 +379,207 @@ _nw_boot_conf_path() {
     printf '%s' "${NETREC_ETC:-/etc/netrec}/wpa_supplicant.conf"
 }
 
-# supplicant config: saved profile first, then the built-in open-SSID config
-_nw_wpa_conf_path() {
-    if [ -r "$WIFI_CACHE_CONF" ] && grep -q '^[[:space:]]*network=' "$WIFI_CACHE_CONF" 2>/dev/null; then
-        printf '%s' "$WIFI_CACHE_CONF"
-        return 0
+# _nw_write_wpa_conf <path> <ssid> <security> <psk> [profile]
+# Write a complete single-network wpa_supplicant config (chmod 600: it may
+# contain a PSK).  mode "profile" adds the saved-profile comment header used
+# by /cache/nura-wifi.conf; default is the ephemeral connect config.
+_nw_write_wpa_conf() {
+    _nw_wc_path=$1
+    _nw_wc_ssid=$2
+    _nw_wc_sec=$3
+    _nw_wc_psk=$4
+    _nw_wc_kind=${5:-connect}
+    _nw_wc_dir=${_nw_wc_path%/*}
+    [ "$_nw_wc_dir" = "$_nw_wc_path" ] || mkdir -p "$_nw_wc_dir" 2>/dev/null || true
+    _nw_wc_tmp="$_nw_wc_path.tmp.$$"
+    {
+        if [ "$_nw_wc_kind" = "profile" ]; then
+            printf '# /cache/nura-wifi.conf — saved by netrec-wifi.sh (Nura recovery R28).\n'
+            printf '# Ignore the comment metadata; the file itself is a wpa_supplicant config\n'
+            printf '# used by /etc/netrec/netrec-net.sh at the next recovery boot.\n'
+            printf '# ssid=%s\n# security=%s\n# saved=%s\n' \
+                "$_nw_wc_ssid" "$_nw_wc_sec" "$(date 2>/dev/null || echo unknown)"
+        else
+            printf '# generated by netrec-wifi.sh (R27 compatibility); not used by R28 connect.\n'
+            printf '# ssid=%s\n# security=%s\n' "$_nw_wc_ssid" "$_nw_wc_sec"
+        fi
+        printf 'ctrl_interface=DIR=%s\n' "$WPA_CTRL_DIR"
+        printf 'update_config=0\nap_scan=1\n\nnetwork={\n'
+        printf '    ssid=%s\n' "$(_nw_wpa_quote "$_nw_wc_ssid")"
+        case "$_nw_wc_sec" in
+            OPEN)
+                printf '    key_mgmt=NONE\n'
+                ;;
+            WEP)
+                printf '    key_mgmt=NONE\n'
+                printf '    wep_key0=%s\n' "$(_nw_wpa_quote "$_nw_wc_psk")"
+                printf '    wep_tx_keyidx=0\n'
+                ;;
+            *)
+                printf '    psk=%s\n' "$(_nw_psk_arg "$_nw_wc_psk")"
+                printf '    key_mgmt=WPA-PSK\n'
+                ;;
+        esac
+        printf '    priority=5\n}\n'
+    } >"$_nw_wc_tmp" 2>/dev/null || {
+        rm -f "$_nw_wc_tmp" 2>/dev/null
+        return 1
+    }
+    chmod 600 "$_nw_wc_tmp" 2>/dev/null || true
+    mv -f "$_nw_wc_tmp" "$_nw_wc_path" 2>/dev/null || {
+        rm -f "$_nw_wc_tmp" 2>/dev/null
+        return 1
+    }
+    return 0
+}
+
+# ---- R28: misc partition / recovery reboot --------------------------------
+# Resolve the misc device in the same order as gui-netrec-ctl.sh: DEV_MISC from
+# /run/netrec.devs, MISC_PART_DEV, MISC_PART, standard by-name paths, a 4 MiB
+# sysfs scan, then NETREC_MISC_FALLBACK.  A 4 KiB BCB write to this device keeps
+# the next boot in recovery so the saved profile can be applied at boot time.
+_nw_misc_size() { # $1 = device path -> sector count (empty when unknown)
+    _nw_ms_real="$1"
+    if command -v readlink >/dev/null 2>&1; then
+        _nw_ms_r=$(readlink -f "$1" 2>/dev/null) && [ -n "$_nw_ms_r" ] && _nw_ms_real="$_nw_ms_r"
     fi
-    _nw_bc=$(_nw_boot_conf_path)
-    if [ -r "$_nw_bc" ]; then
-        printf '%s' "$_nw_bc"
+    _nw_ms_n=${_nw_ms_real##*/}
+    [ -r "$NETREC_SYS_BLOCK/$_nw_ms_n/size" ] || return 1
+    cat "$NETREC_SYS_BLOCK/$_nw_ms_n/size" 2>/dev/null
+}
+
+_nw_misc_ok() { # $1 = candidate path
+    [ -n "$1" ] && [ -e "$1" ] || return 1
+    [ -d "$1" ] && return 1
+    _nw_mo_sz=$(_nw_misc_size "$1") || _nw_mo_sz=""
+    if [ -n "$_nw_mo_sz" ] && [ "$_nw_mo_sz" != 8192 ]; then
+        return 1
+    fi
+    return 0
+}
+
+_nw_misc_dev() {
+    _nw_md_devs=${NETREC_DEVS_FILE:-/run/netrec.devs}
+    if [ -r "$_nw_md_devs" ]; then
+        # Only read DEV_MISC/DEV_CACHE; never source arbitrary code here.
+        _nw_md_dm=$(sed -n 's/^DEV_MISC=//p' "$_nw_md_devs" 2>/dev/null | head -n 1 | tr -d ' \r')
+        _nw_md_dc=$(sed -n 's/^DEV_CACHE=//p' "$_nw_md_devs" 2>/dev/null | head -n 1 | tr -d ' \r')
+    fi
+    for _nw_md_cand in "${_nw_md_dm:-}" "${MISC_PART_DEV:-}" "${MISC_PART:-}" \
+        /dev/block/by-name/misc /dev/block/bootdevice/by-name/misc \
+        /dev/disk/by-partlabel/misc; do
+        if _nw_misc_ok "$_nw_md_cand"; then
+            printf '%s' "$_nw_md_cand"
+            return 0
+        fi
+    done
+    # Prefer a 4 MiB partition on the cache LUN, then any unique 4 MiB one.
+    _nw_md_luns="${_nw_md_dc:-} "
+    [ -n "${_nw_md_dc:-}" ] || _nw_md_luns=" "
+    for _nw_md_lun in $_nw_md_luns; do
+        _nw_md_cnt=0; _nw_md_first=""; _nw_md_same=""
+        for _nw_md_blk in "$NETREC_SYS_BLOCK"/sd*[0-9]*; do
+            [ -r "$_nw_md_blk/size" ] || continue
+            [ "$(cat "$_nw_md_blk/size" 2>/dev/null)" = 8192 ] || continue
+            _nw_md_name=${_nw_md_blk##*/}
+            _nw_md_cand="/dev/$_nw_md_name"
+            _nw_misc_ok "$_nw_md_cand" || continue
+            _nw_md_cnt=$((_nw_md_cnt + 1))
+            _nw_md_first=$_nw_md_cand
+            if [ -n "$_nw_md_lun" ]; then
+                _nw_md_disk=$(printf '%s' "$_nw_md_name" | sed 's/[0-9][0-9]*$//')
+                _nw_md_lunbase=$(printf '%s' "$_nw_md_lun" | sed 's|.*/||; s/[0-9][0-9]*$//')
+                [ "$_nw_md_disk" = "$_nw_md_lunbase" ] && _nw_md_same=$_nw_md_cand
+            fi
+        done
+        if [ -n "$_nw_md_same" ]; then
+            printf '%s' "$_nw_md_same"
+            return 0
+        fi
+        if [ -z "$_nw_md_lun" ] && [ "$_nw_md_cnt" -eq 1 ]; then
+            printf '%s' "$_nw_md_first"
+            return 0
+        fi
+    done
+    if _nw_misc_ok "${NETREC_MISC_FALLBACK:-}"; then
+        printf '%s' "$NETREC_MISC_FALLBACK"
         return 0
     fi
     return 1
 }
 
-_nw_ensure_supplicant() {
-    _nw_wpa_ping && return 0
-    command -v "$WPA_SUPPLICANT_BIN" >/dev/null 2>&1 || return 1
-    _nw_conf=$(_nw_wpa_conf_path) || _nw_conf=""
-    if [ -z "$_nw_conf" ]; then
-        _nw_conf="$WIFI_RUN/wpa_supplicant.generated.conf"
-        {
-            printf 'ctrl_interface=DIR=%s\n' "$WPA_CTRL_DIR"
-            printf 'update_config=0\nap_scan=1\n'
-        } >"$_nw_conf" 2>/dev/null || return 1
+# Write the Android bootloader control block command to the first 4 KiB of
+# misc (zero-filled first, like gui-netrec-ctl.sh bcb_write).
+_nw_write_boot_recovery() {
+    _nw_br_misc=$(_nw_misc_dev) || {
+        _nw_log "misc: no usable misc device (DEV_MISC/MISC_PART_DEV/MISC_PART/scan)"
+        return 1
+    }
+    _nw_br_tmp="$WIFI_RUN/netrec-wifi.bcb.$$"
+    if ! dd if=/dev/zero of="$_nw_br_tmp" bs=1024 count=4 2>/dev/null; then
+        rm -f "$_nw_br_tmp" 2>/dev/null
+        return 1
     fi
-    _nw_iface_up
-    "$WPA_SUPPLICANT_BIN" -B -Dnl80211 -i "$WIFI_IFACE" \
-        -c "$_nw_conf" -P "$WIFI_RUN/wpa_supplicant.pid" \
-        >>"$WIFI_LOG" 2>&1 || true
-    _nw_i=0
-    while [ "$_nw_i" -lt 5 ]; do
-        _nw_wpa_ping && return 0
-        sleep 1 2>/dev/null || true
-        _nw_i=$((_nw_i + 1))
+    if ! printf '%s' "$WIFI_BOOT_CMD" |
+            dd of="$_nw_br_tmp" bs=1 conv=notrunc 2>/dev/null; then
+        rm -f "$_nw_br_tmp" 2>/dev/null
+        return 1
+    fi
+    if ! dd if="$_nw_br_tmp" of="$_nw_br_misc" bs=4096 count=1 conv=notrunc 2>>"$WIFI_LOG"; then
+        rm -f "$_nw_br_tmp" 2>/dev/null
+        return 1
+    fi
+    sync 2>/dev/null || true
+    rm -f "$_nw_br_tmp" 2>/dev/null
+    _nw_log "misc: wrote '$WIFI_BOOT_CMD' to $_nw_br_misc (next boot stays in recovery)"
+    return 0
+}
+
+# Reboot from recovery into recovery again so the saved profile is applied by
+# the normal boot path.  The fake command in host tests just records the call.
+_nw_reboot_recovery() {
+    if [ -n "${WIFI_REBOOT_SCRIPT:-}" ]; then
+        # Host test hook: run a NON-executable fake script via sh (no chmod).
+        sh "$WIFI_REBOOT_SCRIPT" -f >>"$WIFI_LOG" 2>&1
+        _nw_brc=$?
+    elif command -v "$WIFI_REBOOT_BIN" >/dev/null 2>&1; then
+        "$WIFI_REBOOT_BIN" -f >>"$WIFI_LOG" 2>&1
+        _nw_brc=$?
+    elif command -v busybox >/dev/null 2>&1; then
+        busybox reboot -f >>"$WIFI_LOG" 2>&1
+        _nw_brc=$?
+    else
+        _nw_brc=1
+    fi
+    _nw_log "reboot -f returned rc=$_nw_brc (on device it does not return)"
+    return 0
+}
+
+# Read the SSID of a saved profile (R28 boot path uses it for static IPs).
+_nw_profile_ssid() {
+    [ -r "$1" ] || return 1
+    awk '
+        /^[[:space:]]*ssid=/ {
+            v = $0
+            sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v)
+            sub(/[[:space:]]*$/, "", v)
+            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+            gsub(/\\"/, "\"", v)
+            gsub(/\\\\/, "\\", v)
+            print v
+            exit
+        }' "$1" 2>/dev/null
+}
+
+_nw_ssid_is_static() { # $1 = SSID; list is space/| separated; a multi-word SSID
+    # may also be given as the whole value or separated with '|'
+    [ -n "$1" ] || return 1
+    [ "${NETREC_STATIC_SSIDS:-}" = "$1" ] && return 0
+    case "|${NETREC_STATIC_SSIDS:-}|" in
+        *"|$1|"*) return 0 ;;
+    esac
+    for _nw_sis in ${NETREC_STATIC_SSIDS:-}; do
+        [ "$_nw_sis" = "$1" ] && return 0
     done
     return 1
 }
@@ -685,23 +867,8 @@ wifi_scan() {
 }
 
 # ---------------------------------------------------------------------------
-# connection worker (background; writes wifi.state, never prints to stdout)
+# connection / addressing helpers (no background worker in R28)
 # ---------------------------------------------------------------------------
-_nw_worker_fail() { # $1 ssid  $2 error
-    _nw_state_set connect "state=failed" "ssid=$1" "error=$2" "ip="
-    _nw_log "connect: FAILED ssid=$1 error=$2"
-    return 1
-}
-
-# Apply one set_network key value; returns non-zero when wpa_cli says FAIL.
-_nw_wpa_set() { # $1 network id  $2 key  $3 value
-    _nw_setout=$(_nw_wpa set_network "$1" "$2" "$3" 2>/dev/null)
-    case "$_nw_setout" in
-        FAIL*) return 1 ;;
-    esac
-    return 0
-}
-
 # udhcpc event script generated at connect time.  The default busybox script
 # (/usr/share/udhcpc/default.script) is not part of the initramfs, so a very
 # small one is written here: configure address, default route and resolv.conf.
@@ -793,245 +960,13 @@ wifi_apply_static() {
 wifi_save_profile() { # $1 ssid  $2 security  $3 psk (may be empty)
     _nw_init
     [ "${WIFI_SAVE_CONFIG:-1}" = "1" ] || return 0
-    _nw_spdir=${WIFI_CACHE_CONF%/*}
-    [ "$_nw_spdir" = "$WIFI_CACHE_CONF" ] && _nw_spdir=.
-    mkdir -p "$_nw_spdir" 2>/dev/null || return 1
-    _nw_sptmp="$WIFI_CACHE_CONF.tmp.$$"
-    {
-        printf '# /cache/nura-wifi.conf — saved by netrec-wifi.sh (Nura recovery R17).\n'
-        printf '# Ignore the comment metadata; the file itself is a wpa_supplicant config\n'
-        printf '# used by /etc/netrec/netrec-net.sh at the next recovery boot.\n'
-        printf '# ssid=%s\n# security=%s\n# saved=%s\n' \
-            "$1" "$2" "$(date 2>/dev/null || echo unknown)"
-        printf 'ctrl_interface=DIR=%s\n' "$WPA_CTRL_DIR"
-        printf 'update_config=0\nap_scan=1\n\nnetwork={\n'
-        printf '    ssid=%s\n' "$(_nw_wpa_quote "$1")"
-        case "$2" in
-            OPEN)
-                printf '    key_mgmt=NONE\n'
-                ;;
-            WEP)
-                printf '    key_mgmt=NONE\n'
-                printf '    wep_key0=%s\n' "$(_nw_wpa_quote "$3")"
-                printf '    wep_tx_keyidx=0\n'
-                ;;
-            *)
-                printf '    psk=%s\n' "$(_nw_psk_arg "$3")"
-                printf '    key_mgmt=WPA-PSK\n'
-                ;;
-        esac
-        printf '    priority=5\n}\n'
-    } >"$_nw_sptmp" 2>/dev/null || return 1
-    chmod 600 "$_nw_sptmp" 2>/dev/null || true
-    mv -f "$_nw_sptmp" "$WIFI_CACHE_CONF" 2>/dev/null || return 1
+    _nw_write_wpa_conf "$WIFI_CACHE_CONF" "$1" "$2" "$3" profile || return 1
     _nw_log "profile: saved $WIFI_CACHE_CONF (ssid=$1 security=$2)"
     return 0
 }
 
-# Restore connectivity after a failed connect attempt.
-# Stage 1: select the previously active network again (we never remove it; the
-# supplicant's select_network only *disables* the other networks).
-# Stage 2: if that fails, restart wpa_supplicant with the boot config and apply
-# the static address so 192.168.2.240 always comes back.
-# R23 P0-2: when the restore regains association + an IP, the ONLINE marker is
-# written again (the boot may have been online before the failed GUI attempt).
-# Returns 0 only when wpa_state=COMPLETED AND a usable IPv4 address is up.
-wifi_restore_default() {
-    _nw_rprev=${1:-}
-    _nw_log "restore: previous network id='${_nw_rprev:-none}'"
-    if [ -n "$_nw_rprev" ]; then
-        _nw_wpa enable_network "$_nw_rprev" >/dev/null 2>&1 || true
-        _nw_wpa select_network "$_nw_rprev" >/dev/null 2>&1 || true
-        _nw_wpa reassociate >/dev/null 2>&1 || true
-        _nw_rw=0
-        while [ "$_nw_rw" -lt "${WIFI_RESTORE_PREV_TIMEOUT:-12}" ]; do
-            [ "$(_nw_wpa_status_field wpa_state 2>/dev/null)" = "COMPLETED" ] && break
-            sleep 1
-            _nw_rw=$((_nw_rw + 1))
-        done
-    fi
-    if [ "$(_nw_wpa_status_field wpa_state 2>/dev/null)" != "COMPLETED" ]; then
-        _nw_log "restore: previous network not usable, restarting supplicant with boot config"
-        killall wpa_supplicant >/dev/null 2>&1 || pkill -x wpa_supplicant >/dev/null 2>&1 || true
-        sleep 1
-        ip link set "$WIFI_IFACE" up 2>/dev/null || true
-        _nw_rconf=$(_nw_boot_conf_path) || _nw_rconf=""
-        if [ -n "$_nw_rconf" ] && [ -r "$_nw_rconf" ] &&
-                command -v "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" >/dev/null 2>&1; then
-            "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" -B -Dnl80211 -i "$WIFI_IFACE" \
-                -c "$_nw_rconf" -P "$WIFI_RUN/wpa_supplicant.pid" \
-                >>"$WIFI_LOG" 2>&1 || true
-        else
-            _nw_log "restore: no boot config ($_nw_rconf) or supplicant binary; skipping restart"
-        fi
-        _nw_rw=0
-        while [ "$_nw_rw" -lt "${WIFI_RESTORE_BOOT_TIMEOUT:-15}" ]; do
-            [ "$(_nw_wpa_status_field wpa_state 2>/dev/null)" = "COMPLETED" ] && break
-            sleep 1
-            _nw_rw=$((_nw_rw + 1))
-        done
-    fi
-    _nw_rstate=$(_nw_wpa_status_field wpa_state 2>/dev/null)
-    if [ "$_nw_rstate" = "COMPLETED" ]; then
-        # the home/static address must come back for ssh; DHCP as a last resort
-        if wifi_apply_static; then
-            _nw_log "restore: static $NETREC_IP applied"
-        elif wifi_apply_dhcp; then
-            _nw_log "restore: DHCP ip=$(_nw_iface_ip) applied"
-        else
-            _nw_log "restore: no addressing could be applied"
-        fi
-    else
-        _nw_log "restore: supplicant not associated; skipping address setup"
-    fi
-    _nw_rip=$(_nw_iface_ip)
-    _nw_log "restore: done (wpa_state=${_nw_rstate:-unknown} ip=${_nw_rip:-none})"
-    if [ "$_nw_rstate" = "COMPLETED" ] && wifi_has_ip; then
-        _nw_mark_online || true
-        _nw_log "restore: connectivity restored (ONLINE marker set)"
-        return 0
-    fi
-    _nw_log "restore: connectivity NOT restored"
-    return 1
-}
-
-wifi_connect_worker() { # $1 ssid  $2 security  $3 psk
-    _nw_cssid=$1
-    _nw_csec=$2
-    _nw_cpsk=$3
-    _nw_init
-    _nw_log "worker: start ssid=$_nw_cssid security=$_nw_csec"
-    _nw_cprev=$(_nw_wpa_status_field id 2>/dev/null)
-    case "$_nw_cprev" in ''|*[!0-9]*) _nw_cprev="" ;; esac
-    _nw_log "worker: previous network id='${_nw_cprev:-none}'"
-    _nw_iface_up
-    if ! _nw_ensure_supplicant; then
-        _nw_worker_fail "$_nw_cssid" ctrl-start-failed
-        return 1
-    fi
-
-    # ask for a fresh scan and give the supplicant a moment to learn the BSS
-    # (select_network also triggers its own scan; this just shortens the wait)
-    _nw_wpa scan >/dev/null 2>&1 || true
-    _nw_sleep
-
-    _nw_cid=$(_nw_wpa add_network 2>/dev/null | awk 'NR == 1 { print $1 }')
-    case "$_nw_cid" in
-        ''|*[!0-9]*)
-            _nw_worker_fail "$_nw_cssid" add-network-failed
-            return 1
-            ;;
-    esac
-    _nw_log "worker: add_network -> id=$_nw_cid"
-
-    if ! _nw_wpa_set "$_nw_cid" ssid "$(_nw_wpa_quote "$_nw_cssid")"; then
-        _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1
-        _nw_worker_fail "$_nw_cssid" set-network-failed
-        return 1
-    fi
-    case "$_nw_csec" in
-        OPEN)
-            _nw_wpa_set "$_nw_cid" key_mgmt NONE ||
-                _nw_log "worker: set key_mgmt=NONE failed (continuing)"
-            ;;
-        WEP)
-            _nw_wpa_set "$_nw_cid" key_mgmt NONE || true
-            _nw_wpa_set "$_nw_cid" wep_key0 "$(_nw_wpa_quote "$_nw_cpsk")" ||
-                _nw_wpa_set "$_nw_cid" wep_key0 "$_nw_cpsk" || true
-            _nw_wpa_set "$_nw_cid" wep_tx_keyidx 0 || true
-            ;;
-        *)
-            if ! _nw_wpa_set "$_nw_cid" psk "$(_nw_psk_arg "$_nw_cpsk")"; then
-                _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1
-                _nw_worker_fail "$_nw_cssid" set-network-failed
-                return 1
-            fi
-            _nw_wpa_set "$_nw_cid" key_mgmt WPA-PSK ||
-                _nw_log "worker: set key_mgmt=WPA-PSK failed (continuing)"
-            ;;
-    esac
-
-    # NOTE: do not remove the other networks: select_network() only disables
-    # them, and we need them for wifi_restore_default() if this attempt fails.
-    # Explicitly disable the previously active network too (the fixture/older
-    # supplicants log it; select_network also disables other networks).
-    if [ -n "$_nw_cprev" ]; then
-        _nw_wpa disable_network "$_nw_cprev" >/dev/null 2>&1 || true
-    fi
-
-    if ! _nw_wpa select_network "$_nw_cid" >/dev/null 2>&1; then
-        _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1
-        # R23: report the failure first so the ctl caller gets the real error
-        # promptly, then restore the previous network (which may re-mark online).
-        _nw_worker_fail "$_nw_cssid" select-network-failed
-        wifi_restore_default "$_nw_cprev" || true
-        return 1
-    fi
-    _nw_log "worker: select_network $_nw_cid, waiting up to ${WIFI_ASSOC_TIMEOUT}s for COMPLETED"
-
-    _nw_cwaited=0
-    _nw_cstate=""
-    while [ "$_nw_cwaited" -lt "$WIFI_ASSOC_TIMEOUT" ]; do
-        _nw_cstate=$(_nw_wpa_status_field wpa_state)
-        [ "$_nw_cstate" = "COMPLETED" ] && break
-        _nw_sleep
-        _nw_cwaited=$((_nw_cwaited + 1))
-    done
-    if [ "$_nw_cstate" != "COMPLETED" ]; then
-        _nw_log "worker: association timeout (last wpa_state=${_nw_cstate:-unknown})"
-        _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1 || true
-        _nw_worker_fail "$_nw_cssid" assoc-timeout
-        wifi_restore_default "$_nw_cprev" || true
-        return 1
-    fi
-    _nw_log "worker: associated (wpa_state=COMPLETED)"
-
-    # addressing: for the configured home SSIDs keep the static address (so
-    # ssh/automation stays reachable across reconnects); otherwise DHCP first,
-    # then the netrec.conf static fallback.
-    _nw_cip=""
-    _nw_csrc=""
-    _nw_cstatic_ssid=0
-    for _nw_hs in ${NETREC_STATIC_SSIDS:-}; do
-        [ "$_nw_hs" = "$_nw_cssid" ] && _nw_cstatic_ssid=1
-    done
-    if [ "$_nw_cstatic_ssid" = "1" ] && wifi_apply_static; then
-        _nw_cip=$(_nw_iface_ip)
-        _nw_csrc=static
-        _nw_log "worker: static address for home SSID ip=$_nw_cip"
-    elif wifi_apply_dhcp; then
-        _nw_cip=$(_nw_iface_ip)
-        _nw_csrc=dhcp
-        _nw_log "worker: DHCP ok ip=$_nw_cip"
-    else
-        _nw_log "worker: DHCP failed, static fallback $NETREC_IP/$NETREC_PREFIX"
-        if wifi_apply_static; then
-            _nw_cip=$(_nw_iface_ip)
-            _nw_csrc=static
-            _nw_log "worker: static fallback ok ip=$_nw_cip"
-        fi
-    fi
-    if [ -z "$_nw_cip" ]; then
-        _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1 || true
-        _nw_worker_fail "$_nw_cssid" ip-config-failed
-        wifi_restore_default "$_nw_cprev" || true
-        return 1
-    fi
-
-    wifi_save_profile "$_nw_cssid" "$_nw_csec" "$_nw_cpsk" ||
-        _nw_log "worker: saving profile failed (session still connected)"
-
-    # R23 P0-2: disarm the watchdog as soon as the connection is usable, before
-    # the GUI observes state=connected.
-    _nw_mark_online || true
-    _nw_state_set connect "state=connected" "ssid=$_nw_cssid" "error=" \
-        "ip=$_nw_cip" "ip_source=$_nw_csrc" "security=$_nw_csec"
-    _nw_log "worker: connected ssid=$_nw_cssid ip=$_nw_cip ($_nw_csrc)"
-    return 0
-}
-
-# Public: connect and wait for the worker (the ctl caller blocks here, the GUI
-# backend runs the ctl script asynchronously and polls wifi.state / wifi-status).
+# Public connect entry point (R28).  No scan, no worker, no supplicant restart:
+# same SSID -> immediate ok; different SSID -> save profile + misc + reboot.
 wifi_connect() { # $1 ssid  $2 security  $3 psk
     _nw_init
     _nw_kssid=${1:-}
@@ -1062,42 +997,56 @@ wifi_connect() { # $1 ssid  $2 security  $3 psk
         return 1
     fi
 
-    _nw_state_set connect "state=connecting" "ssid=$_nw_kssid" "error=" \
-        "ip=" "security=$_nw_ksec"
-    _nw_log "connect: ssid=$_nw_kssid security=$_nw_ksec iface=$WIFI_IFACE"
-    ( wifi_connect_worker "$_nw_kssid" "$_nw_ksec" "$_nw_kpsk" ) \
-        </dev/null >>"$WIFI_LOG" 2>&1 &
-    _nw_kpid=$!
-    printf '%s\n' "$_nw_kpid" >"$WIFI_RUN/wifi.pid" 2>/dev/null || true
-
-    _nw_kwaited=0
-    _nw_kstate=""
-    while [ "$_nw_kwaited" -lt "$WIFI_CONNECT_DEADLINE" ]; do
-        _nw_kstate=$(_nw_state_get "$WIFI_RUN/wifi.state" state)
-        case "$_nw_kstate" in
-            connected|failed) break ;;
-        esac
-        _nw_sleep
-        _nw_kwaited=$((_nw_kwaited + 1))
-    done
-    if [ "$_nw_kstate" != "connected" ] && [ "$_nw_kstate" != "failed" ]; then
-        kill "$_nw_kpid" 2>/dev/null || true
-        _nw_state_set connect "state=failed" "ssid=$_nw_kssid" \
-            "error=connect-timeout" "ip=" "security=$_nw_ksec"
-        _nw_kstate=failed
-        _nw_log "connect: caller deadline (${WIFI_CONNECT_DEADLINE}s) hit, worker killed"
-    fi
-    rm -f "$WIFI_RUN/wifi.pid" 2>/dev/null || true
-
-    if [ "$_nw_kstate" = "connected" ]; then
-        _nw_kip=$(_nw_state_get "$WIFI_RUN/wifi.state" ip)
+    # --- same SSID already associated: absolutely no supplicant/scan/reboot ---
+    _nw_kcur=$(_nw_current_ssid)
+    if [ "$_nw_kcur" = "$_nw_kssid" ] && _nw_is_connected; then
+        _nw_kip=$(_nw_iface_ip)
+        _nw_ksrc=dhcp
+        if _nw_ssid_is_static "$_nw_kssid"; then
+            # R28: home SSIDs always get the static address; re-applying it is
+            # addressing-only and never touches the supplicant / firmware.
+            if wifi_apply_static; then
+                _nw_ksrc=static
+            fi
+        else
+            _nw_kbadip=0
+            case "$_nw_kip" in ''|169.254.*) _nw_kbadip=1 ;; esac
+            if [ "$_nw_kbadip" = "1" ]; then
+                if wifi_apply_dhcp; then
+                    _nw_ksrc=dhcp
+                elif wifi_apply_static; then
+                    _nw_ksrc=static
+                fi
+            fi
+        fi
+        _nw_kip=$(_nw_iface_ip)
+        _nw_mark_online || true
+        _nw_state_set connect "state=connected" "ssid=$_nw_kssid" "error=" \
+            "ip=$_nw_kip" "ip_source=$_nw_ksrc" "security=$_nw_ksec"
+        _nw_log "connect: same SSID $_nw_kssid already associated (no scan/restart/reboot) ip=$_nw_kip"
         printf 'wifi-connect|ok|ssid=%s|ip=%s\n' "$_nw_kssid" "$_nw_kip"
         return 0
     fi
-    _nw_kerr=$(_nw_state_get "$WIFI_RUN/wifi.state" error)
-    _nw_kerr=${_nw_kerr:-unknown}
-    printf 'wifi-connect|fail|error=%s\n' "$_nw_kerr"
-    return 1
+
+    # --- different SSID: persist a boot-time profile and reboot recovery ----
+    _nw_state_set connect "state=connecting" "ssid=$_nw_kssid" "error=" \
+        "ip=" "security=$_nw_ksec" "message=正在重启恢复环境以连接…"
+    _nw_log "connect: different SSID (current='${_nw_kcur:-none}', target=$_nw_kssid) -> save profile + reboot"
+    if ! wifi_save_profile "$_nw_kssid" "$_nw_ksec" "$_nw_kpsk"; then
+        _nw_state_set connect "state=failed" "ssid=$_nw_kssid" \
+            "error=profile-write-failed" "ip=" "security=$_nw_ksec"
+        printf 'wifi-connect|fail|error=profile-write-failed\n'
+        return 1
+    fi
+    if ! _nw_write_boot_recovery; then
+        _nw_state_set connect "state=failed" "ssid=$_nw_kssid" \
+            "error=misc-write-failed" "ip=" "security=$_nw_ksec"
+        printf 'wifi-connect|fail|error=misc-write-failed\n'
+        return 1
+    fi
+    _nw_reboot_recovery
+    printf 'wifi-connect|ok|reboot=1\n'
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1105,13 +1054,22 @@ wifi_connect() { # $1 ssid  $2 security  $3 psk
 # ---------------------------------------------------------------------------
 wifi_disconnect() {
     _nw_init
-    if _nw_iface_exists; then
-        _nw_wpa_ping && { _nw_wpa disconnect >/dev/null 2>&1 || true; }
-        _nw_ip_flush
+    # R28: dropping the saved profile and returning to the built-in default
+    # config requires a recovery reboot; no dynamic wpa_cli/IP work here.
+    rm -f "$WIFI_CACHE_CONF" "$WIFI_CACHE_CONF.bad" 2>/dev/null || true
+    # drop the old IPv4 so nothing can mistake the stale lease for online
+    _nw_ip_flush || true
+    _nw_state_set connect "state=disconnected" "ssid=" "error=" "ip=" \
+        "message=正在重启恢复环境以使用默认配置…"
+    _nw_log "disconnect: saved profile removed, writing boot-recovery + reboot"
+    if ! _nw_write_boot_recovery; then
+        _nw_state_set connect "state=failed" "ssid=" "error=misc-write-failed" "ip="
+        printf 'wifi-disconnect|fail|error=misc-write-failed\n'
+        return 1
     fi
+    _nw_reboot_recovery
     _nw_state_set connect "state=disconnected" "ssid=" "error=" "ip="
-    _nw_log "disconnect: done"
-    printf 'wifi-disconnect|ok\n'
+    printf 'wifi-disconnect|ok|reboot=1\n'
     return 0
 }
 

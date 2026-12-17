@@ -818,6 +818,18 @@ static void wifi_job_finish(netrec_backend_t *b, netrec_state_t *st,
         } else {
             r = wifi_parse_connect_out(st, out, ip, sizeof(ip), err,
                                        sizeof(err));
+            if (r > 0 && strstr(out, "reboot=1")) {
+                /* R28: a different SSID is saved and the recovery reboots to
+                 * associate from the profile.  Keep the connecting spinner
+                 * until the reboot replaces this process; do not start a
+                 * status poll (it would race the reboot). */
+                st->wifi = NETREC_WIFI_CONNECTING;
+                st->wifi_connecting = 1;
+                if (ip[0])
+                    netrec_strcpy(st->ip, sizeof(st->ip), ip);
+                st->wifi_error[0] = '\0';
+                break;
+            }
             st->wifi_connecting = 0;
             if (r > 0) {
                 st->wifi = NETREC_WIFI_UP;

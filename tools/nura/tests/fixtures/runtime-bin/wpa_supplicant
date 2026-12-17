@@ -1,25 +1,45 @@
 #!/bin/sh
 # fake wpa_supplicant for tools/nura/tests/test-runtime.sh.
-# Records the invocation, remembers the config file in $RT_STATE/wpa.conf and
-# creates $RT_STATE/wpa.running so fake iw/pidof see a running supplicant.
+# Records the invocation, checks for stale ctrl sockets (like the real daemon:
+# "ctrl_iface exists and seems to be in use"), remembers the config file in
+# $RT_STATE/wpa.conf, creates $RT_STATE/wpa.running and the ctrl socket file.
 set -u
 RT=${RT_STATE:?RT_STATE not set}
 [ -n "${RT_CALLS:-}" ] && printf 'wpa_supplicant %s\n' "$*" >>"$RT_CALLS"
 conf=""
 pidfile=""
+iface=${FAKE_IFACE:-wlan0}
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -c) conf=${2:-}; shift 2 ;;
         -P) pidfile=${2:-}; shift 2 ;;
+        -i) iface=${2:-}; shift 2 ;;
         *) shift ;;
     esac
 done
+ctrl=""
+if [ -r "$conf" ]; then
+    ctrl=$(sed -n 's/^[[:space:]]*ctrl_interface=DIR=//p' "$conf" 2>/dev/null | head -n 1)
+    [ -n "$ctrl" ] || ctrl=$(sed -n 's/^[[:space:]]*ctrl_interface=//p' "$conf" 2>/dev/null | head -n 1)
+fi
+if [ "${FAKE_WPA_STRICT_SOCKET:-0}" = "1" ] && [ -n "$ctrl" ]; then
+    for _sock in "$ctrl/$iface" "$ctrl/p2p-dev-$iface"; do
+        if [ -e "$_sock" ]; then
+            echo "ctrl_iface exists and seems to be in use - cannot override it" >&2
+            exit 1
+        fi
+    done
+fi
 if [ -n "$conf" ]; then
     printf '%s\n' "$conf" >"$RT/wpa.conf"
 fi
 if [ -n "$pidfile" ]; then
     printf '%s\n' "$$" >"$pidfile" 2>/dev/null || true
 fi
+rm -f "$RT/selected"
 : >"$RT/wpa.running"
+if [ -n "$ctrl" ] && [ -d "$ctrl" ]; then
+    : >"$ctrl/$iface"
+fi
 echo "fake wpa_supplicant: -c ${conf:-none}"
 exit 0

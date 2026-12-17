@@ -515,17 +515,27 @@ check_device() {
   if [ -n "${BACKUP_MD5:-}" ] && [ "$cur_md5" = "$BACKUP_MD5" ]; then
     pass "写前状态 == 原始备份（可安全回滚）"
   elif [ -n "${BACKUP_MD5:-}" ]; then
-    warn "写前状态 != 原始备份（分区内容与备份不同；回滚源仍是备份文件，但请先确认这是预期状态）"
-    FAILED_CHECKS+=("state-mismatch(非阻断)")
+    if [ "$VERIFY_PROFILE" = "nura" ]; then
+      warn "写前状态 != 原始 stock 备份（nura 主线镜像替换属预期；回滚源仍是备份文件）"
+    else
+      warn "写前状态 != 原始备份（分区内容与备份不同；回滚源仍是备份文件，但请先确认这是预期状态）"
+      FAILED_CHECKS+=("state-mismatch(非阻断)")
+    fi
   fi
 
   # 64B 头 md5 精确比对（快速、最直观的“同一镜像”证据）
   cmd "adb -s $ADB_SERIAL shell '/data/local/tmp/exploit1 0 \"dd if=/dev/block/bootdevice/by-name/recovery bs=64 count=1 2>/dev/null | md5sum\"'"
-  local dev_hdr
+  local dev_hdr img_hdr
   dev_hdr=$(root_read "dd if=$PART_SYMLINK bs=64 count=1 2>/dev/null | md5sum" | extract_md5)
-  if [ -n "$dev_hdr" ] && [ -n "${BACKUP_HEADER_MD5:-}" ]; then
+  # first 64 bytes of the candidate image (bootimg header)
+  img_hdr=$(dd if="$IMAGE" bs=64 count=1 2>/dev/null | md5sum | awk '{print $1}')
+  if [ -n "$dev_hdr" ] && [ -n "$img_hdr" ] && [ "$dev_hdr" = "$img_hdr" ]; then
+    pass "设备前 64B md5 == 待刷镜像前 64B md5 ($dev_hdr，设备已是该镜像)"
+  elif [ -n "$dev_hdr" ] && [ -n "${BACKUP_HEADER_MD5:-}" ]; then
     if [ "$dev_hdr" = "$BACKUP_HEADER_MD5" ]; then
       pass "设备前 64B md5 == 备份前 64B md5 ($dev_hdr)"
+    elif [ "$VERIFY_PROFILE" = "nura" ]; then
+      warn "设备前 64B md5 ($dev_hdr) != stock 备份 (${BACKUP_HEADER_MD5})：设备当前是自定义/旧版主线 recovery（nura 替换路径，跳过 stock 头比对）"
     else
       fail "设备前 64B md5 ($dev_hdr) != 备份 ($BACKUP_HEADER_MD5)" header-compare
     fi

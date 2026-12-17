@@ -33,11 +33,15 @@
 #                                      $RUN/wifi.scan.state (state/count/error)
 #   netrec-ctl.sh wifi-status       -> "wifi-status|connected=0|1|ssid=..|ip=..|gw=..|signal=<pct>"
 #   netrec-ctl.sh wifi-connect <ssid> <security> [psk]
-#                                   -> background connect, writes $RUN/wifi.state
-#                                      (state=connecting|connected|failed, ssid,
-#                                      error, ip); prints "wifi-connect|ok|ssid=..|ip=.."
-#                                      or "wifi-connect|fail|error=<token>"
-#   netrec-ctl.sh wifi-disconnect   -> "wifi-disconnect|ok"
+#                                   -> R28: pass-through to netrec-wifi.sh.
+#                                      Same SSID: immediate ok with ssid/ip.
+#                                      Different SSID: saves the profile, writes
+#                                      misc boot-recovery and reboots recovery;
+#                                      prints "wifi-connect|ok|reboot=1".
+#                                      Errors: "wifi-connect|fail|error=<token>".
+#                                      $RUN/wifi.state carries the state.
+#   netrec-ctl.sh wifi-disconnect   -> removes the profile + reboot (R28),
+#                                      prints "wifi-disconnect|ok|reboot=1"
 # security is one of OPEN WEP WPA WPA2 WPA2/WPA3 WPA3.  See docs/wifi-gui.md.
 #
 # Safety: FLASH_DRYRUN=1 by default (progress is simulated, no device writes).
@@ -842,6 +846,8 @@ cmd_wifi_status() {
 }
 
 cmd_wifi_connect() { # args: <ssid> [security] [psk]
+    # R28: pure pass-through.  All decisions (same-SSID fast path vs profile +
+    # reboot) live in netrec-wifi.sh so ctl and GUI stay protocol-compatible.
     _ssid="${1:-}"
     _sec="${2:-OPEN}"
     _psk="${3:-}"

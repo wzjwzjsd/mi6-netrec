@@ -1,5 +1,20 @@
 #!/bin/sh
 # fake `killall` for the host unit tests — never signals real host processes.
-# Records the call (FAKE_KILL_CALLS) and returns 0.
+# Removes the fake wpa_supplicant running marker (except with
+# FAKE_KILL_STUBBORN=1, which models a process that ignores SIGTERM until -9).
 [ -n "${FAKE_KILL_CALLS:-}" ] && printf 'killall %s\n' "$*" >>"$FAKE_KILL_CALLS"
+FS=${FAKE_STATE:-}
+if [ -n "$FS" ]; then
+    case " $* " in
+        *" wpa_supplicant "*)
+            if [ "${FAKE_KILL_STUBBORN:-0}" = "1" ]; then
+                case " $* " in
+                    *" -9 "*) rm -f "$FS/wpa.running" ;;
+                esac
+            else
+                rm -f "$FS/wpa.running"
+            fi
+            ;;
+    esac
+fi
 exit 0

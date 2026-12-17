@@ -2,7 +2,8 @@
 # Nura netrec recovery — modem + Wi-Fi + sshd bring-up.
 #
 # Usage: netrec-net.sh full     # daemons, modem start, ath10k, wpa, ip, sshd
-#        netrec-net.sh wifi     # only re-do wpa_supplicant + IP
+#        netrec-net.sh wifi     # only re-do wpa_supplicant + IP (saved profile first)
+#        netrec-net.sh wifi default  # only the built-in config (60s retry)
 #        netrec-net.sh daemons  # only (re)start qrtr/rmtfs/tqftpserv/pd-mapper
 #
 # Called by /init (full) and by /sbin/netrec-ctl (retry).
@@ -129,7 +130,8 @@ dump_modem_diag() {
 
 wlan_exists() { [ -d "/sys/class/net/$NETREC_IFACE" ]; }
 wpa_connected() {
-    iw dev "$NETREC_IFACE" link 2>/dev/null | grep -q '^Connected'
+    # R27: COMPLETED via wpa_cli, iw link "Connected to" fallback (common).
+    netrec_wpa_associated
 }
 ip_assigned() {
     ip addr show dev "$NETREC_IFACE" 2>/dev/null | grep -q "inet $NETREC_IP/"
@@ -288,36 +290,14 @@ start_wlan() {
     return 1
 }
 
+# R28: never kill/restart a live wpa_supplicant.  Device evidence (2026-12-17)
+# shows a restart while wlan0 is up crashes ath10k/WCN3990 (WMI -108), so the
+# boot path starts the daemon ONCE with the chosen config and, if a supplicant
+# is already alive, only asks it to reassociate.  Stale ctrl sockets are
+# cleaned only when no daemon is running.  The old destructive helper remains
+# in netrec-common.sh for reference but is intentionally unused here.
 _wifi_stop_supplicant() {
-    killall wpa_supplicant >/dev/null 2>&1 || pkill -x wpa_supplicant >/dev/null 2>&1 || true
-    _wss_w=0
-    while pidof wpa_supplicant >/dev/null 2>&1 && [ "$_wss_w" -lt 5 ]; do
-        sleep 1
-        _wss_w=$((_wss_w + 1))
-    done
-    return 0
-}
-
-_wifi_start_supplicant() { # $1 = wpa_supplicant config
-    ip link set "$NETREC_IFACE" up 2>>"$LOG"
-    "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" -B -Dnl80211 -i "$NETREC_IFACE" \
-        -c "$1" -P "${NETREC_RUN:-/run}/wpa_supplicant.pid" \
-        >>"$LOG" 2>&1
-    sleep 2
-}
-
-_wifi_associate() { # $1 = config path (for logging only)
-    if ! wait_for 45 wpa_connected; then
-        log "wifi: not associated, one reassociate retry"
-        wpa_cli -p "${WPA_CTRL_DIR:-/run/wpa_supplicant}" -i "$NETREC_IFACE" \
-            reassociate >>"$LOG" 2>&1
-        wait_for 20 wpa_connected || {
-            log "wifi: FAILED to associate ($1)"
-            iw dev "$NETREC_IFACE" scan 2>/dev/null | grep SSID >>"$LOG" 2>&1
-            return 1
-        }
-    fi
-    log "wifi: associated: $(iw dev "$NETREC_IFACE" link 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+    log "wifi: R28 non-destructive Wi-Fi path (no supplicant kill/restart)"
     return 0
 }
 
@@ -352,13 +332,62 @@ _wifi_quarantine_profile() {
     return 1
 }
 
-# Saved GUI profile: WPA/WEP/open network, DHCP first, netrec.conf static IP as
-# fallback.  Returns 0 only when association + addressing both succeeded.
+# Read the SSID from a saved wpa_supplicant profile (R28).  Handles the quoted
+# form written by netrec-wifi.sh, including \" and \\ escapes.
+_wifi_profile_ssid() {
+    [ -r "$1" ] || return 1
+    awk '
+        /^[[:space:]]*ssid=/ {
+            v = $0
+            sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v)
+            sub(/[[:space:]]*$/, "", v)
+            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+            gsub(/\\"/, "\"", v)
+            gsub(/\\\\/, "\\", v)
+            print v
+            exit
+        }' "$1" 2>/dev/null
+}
+
+_wifi_ssid_is_static() { # $1 = SSID; list space/| separated; multi-word SSID
+    # may also be the whole value or separated with '|'
+    [ -n "$1" ] || return 1
+    [ "${NETREC_STATIC_SSIDS:-}" = "$1" ] && return 0
+    case "|${NETREC_STATIC_SSIDS:-}|" in
+        *"|$1|"*) return 0 ;;
+    esac
+    for _wss in ${NETREC_STATIC_SSIDS:-}; do
+        [ "$_wss" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Saved GUI profile (R28): boot-time association uses the saved config ONCE.
+# Home SSIDs listed in NETREC_STATIC_SSIDS use the static address directly;
+# other APs try DHCP first with the netrec.conf static address as fallback.
+# Returns 0 only when association + addressing both succeeded.
 _wifi_try_saved() { # $1 = saved profile path
     _wts_conf=$1
-    pidof wpa_supplicant >/dev/null 2>&1 || _wifi_start_supplicant "$_wts_conf"
-    _wifi_associate "$_wts_conf" || return 1
-    stage 6 "wifi: DHCP (saved profile), static $NETREC_IP fallback"
+    _wifi_stop_supplicant
+    if ! netrec_wifi_start_once "$_wts_conf"; then
+        log "wifi: supplicant did not start for saved profile ($_wts_conf)"
+        return 1
+    fi
+    if ! netrec_wifi_wait_assoc "${WIFI_ASSOC_TIMEOUT:-20}"; then
+        log "wifi: saved profile FAILED to associate ($_wts_conf): $(iw dev "$NETREC_IFACE" link 2>/dev/null | tr '\n' ' ' | cut -c1-160)"
+        return 1
+    fi
+    _wts_ssid=$(_wifi_profile_ssid "$_wts_conf")
+    if _wifi_ssid_is_static "$_wts_ssid"; then
+        stage 6 "wifi: static IP for saved home SSID $_wts_ssid"
+        if type wifi_apply_static >/dev/null 2>&1 && wifi_apply_static; then
+            log "wifi: static IP $NETREC_IP/$NETREC_PREFIX up for saved home SSID $_wts_ssid"
+            return 0
+        fi
+        log "wifi: static IP failed for saved home SSID $_wts_ssid, trying DHCP"
+    else
+        stage 6 "wifi: DHCP (saved profile), static $NETREC_IP fallback"
+    fi
     if type wifi_apply_dhcp >/dev/null 2>&1 && wifi_apply_dhcp; then
         _dhcp_ip=$(ip -4 addr show dev "$NETREC_IFACE" 2>/dev/null |
             awk '/inet /{sub(/\/.*/, "", $2); print $2; exit}')
@@ -377,8 +406,15 @@ _wifi_try_saved() { # $1 = saved profile path
 # Built-in open-SSID config: mandatory static address (unchanged R13 behaviour).
 _wifi_try_default() { # $1 = default wpa_supplicant.conf
     _wtd_conf=$1
-    pidof wpa_supplicant >/dev/null 2>&1 || _wifi_start_supplicant "$_wtd_conf"
-    _wifi_associate "$_wtd_conf" || return 1
+    _wifi_stop_supplicant
+    if ! netrec_wifi_start_once "$_wtd_conf"; then
+        log "wifi: supplicant did not start for default config ($_wtd_conf)"
+        return 1
+    fi
+    if ! netrec_wifi_wait_assoc "${WIFI_ASSOC_TIMEOUT:-20}"; then
+        log "wifi: FAILED to associate ($_wtd_conf): $(iw dev "$NETREC_IFACE" link 2>/dev/null | tr '\n' ' ' | cut -c1-160)"
+        return 1
+    fi
     _wifi_apply_default_ip
 }
 
@@ -395,10 +431,23 @@ start_wifi() {
     # boot-time network permanently unreachable; if both configs fail,
     # start_wifi returns 1 and the normal watchdog / fallback-to-Android flow
     # continues.
+    #
+    # R28: association happens ONCE at boot with the selected config; a live
+    # supplicant is never killed/restarted (firmware crash risk).  Home SSIDs
+    # in NETREC_STATIC_SSIDS use the static address directly.  `start_wifi
+    # default` (or WIFI_FORCE_DEFAULT=1) skips the saved profile and uses only
+    # the built-in config.
     _default_conf=$(default_wpa_conf)
     _wpa_conf=$(wpa_profile_path)
     _saved_profile=0
     [ "$_wpa_conf" = "$_default_conf" ] || _saved_profile=1
+    case "${1:-${WIFI_FORCE_DEFAULT:-}}" in
+        default|force|1)
+            log "wifi: default-only bring-up requested (saved profile skipped)"
+            _saved_profile=0
+            _wpa_conf=$_default_conf
+            ;;
+    esac
     if [ "$_saved_profile" = "1" ]; then
         stage 6 "wifi: saved profile $_wpa_conf (DHCP + static fallback)"
     else
@@ -411,9 +460,11 @@ start_wifi() {
         fi
         log "wifi: saved profile FAILED ($_wpa_conf); falling back to default $_default_conf"
         _wifi_quarantine_profile "$_wpa_conf" || true
-        _wifi_stop_supplicant
         _wpa_conf=$_default_conf
         _saved_profile=0
+        # Boot-only: allow a graceful restart when the saved profile never
+        # associated.  There is no live Wi-Fi link to disturb in that case.
+        NETREC_WIFI_BOOT_FALLBACK=1
         stage 6 "wifi: fallback: associate $NETREC_SSID_PRIMARY / $NETREC_SSID_SECONDARY"
         log "wifi: fallback supplicant config $_wpa_conf"
     fi
@@ -489,8 +540,9 @@ do_full() {
         start_wifi || true
     fi
     start_sshd || true
-    # Online = ONLINE marker OR (usable IPv4 AND sshd listening); see
-    # netrec_is_online() in netrec-common.sh (same check the watchdog uses).
+    # Online (R27) = ONLINE marker OR (wlan0 associated AND usable IPv4 AND
+    # sshd listening); see netrec_is_online() in netrec-common.sh (same check
+    # the watchdog uses).
     if netrec_is_online; then
         mark_online
         return 0
@@ -508,9 +560,9 @@ if [ "$_nec_net_sourced" = 0 ]; then
         wlan) start_wlan ;;
         wifi)
             ip link set "$NETREC_IFACE" up 2>/dev/null
-            start_wifi && mark_online
+            start_wifi "${2:-}" && mark_online
             ;;
         sshd) start_sshd ;;
-        *) echo "usage: $0 {full|daemons|modem|wlan|wifi|sshd}" >&2; exit 2 ;;
+        *) echo "usage: $0 {full|daemons|modem|wlan|wifi [default]|sshd}" >&2; exit 2 ;;
     esac
 fi

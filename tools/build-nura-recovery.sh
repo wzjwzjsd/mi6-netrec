@@ -386,7 +386,7 @@ rep = {
                 'fallback to /etc/netrec/wpa_supplicant.conf',
         'static_ip': '192.168.2.240/24 gw 192.168.2.1',
         'logs': ['/cache/nura-netrec.log', '/cache/nura-dmesg.log'],
-        'online': 'ONLINE marker (/run/netrec.online) or (usable wlan0 IPv4 + sshd listening)',
+        'online': 'ONLINE marker (/run/netrec.online) or (wlan0 associated + usable IPv4 + sshd listening)',
         'watchdog': {'timeout_s': to_int(e.get('WATCHDOG_TIMEOUT'), 240),
                      'fallback': 'zero misc BCB (/dev/sda9 first 4 KiB), sync, reboot -f -> Android'},
         'partition_facts': {'recovery': '/dev/sda15 (64 MiB)',

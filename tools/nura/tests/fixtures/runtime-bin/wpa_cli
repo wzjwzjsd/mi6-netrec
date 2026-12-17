@@ -60,7 +60,13 @@ conf_ssid() {
 
 ssid_of_id() {
     case "$1" in
-        0) [ "${FAKE_PREV_CONNECTED:-0}" = "1" ] && printf '%s' "${FAKE_PREV_SSID:-HomeNet}" ;;
+        0)
+            if [ "${FAKE_PREV_CONNECTED:-0}" = "1" ]; then
+                printf '%s' "${FAKE_PREV_SSID:-HomeNet}"
+            elif [ -f "$RT/wpa.conf" ]; then
+                conf_ssid "$(cat "$RT/wpa.conf" 2>/dev/null)"
+            fi
+            ;;
         *) cat "$RT/net${1}_ssid" 2>/dev/null ;;
     esac
 }
@@ -78,10 +84,6 @@ set_cur() {
         CUR_SSID=$(conf_ssid "$(cat "$RT/wpa.conf" 2>/dev/null)")
         return 0
     fi
-    if [ "${FAKE_PREV_CONNECTED:-0}" = "1" ]; then
-        CUR_ID=0
-        CUR_SSID=${FAKE_PREV_SSID:-HomeNet}
-    fi
     return 0
 }
 
@@ -91,7 +93,11 @@ case "$cmd" in
             echo "ping: command failed" >&2
             exit 1
         fi
-        echo PONG
+        if [ -f "$RT/wpa.running" ] || [ "${FAKE_WPA_PING:-ok}" = "ok" ]; then
+            echo PONG
+            exit 0
+        fi
+        exit 1
         ;;
     status)
         set_cur
@@ -131,7 +137,15 @@ case "$cmd" in
         printf '%s\n' "${1:-0}" >"$RT/selected"
         echo OK
         ;;
-    enable_network|disable_network|reassociate|terminate|save_config)
+    enable_network|disable_network|reassociate|save_config)
+        echo OK
+        ;;
+    terminate)
+        # graceful shutdown: the real daemon removes its ctrl sockets; the
+        # fake must do the same so the boot-fallback restart can succeed.
+        rm -f "$RT/wpa.running" "$RT/wpa.conf" "$RT/selected" 2>/dev/null
+        [ -n "${WPA_CTRL_DIR:-}" ] && rm -f "$WPA_CTRL_DIR/wlan0" \
+            "$WPA_CTRL_DIR/p2p-dev-wlan0" 2>/dev/null
         echo OK
         ;;
     remove_network)

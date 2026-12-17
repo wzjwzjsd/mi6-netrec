@@ -1,0 +1,7 @@
+#!/bin/sh
+# fake `reboot` for tools/nura/tests/test-wifi.sh (R28): record `reboot -f`
+# instead of rebooting the host.  The real command is only reached on device.
+FS=${FAKE_STATE:-${CASE:-/tmp}}
+: "${FAKE_REBOOT_CALLS:=$FS/reboot.calls}"
+printf 'reboot %s\n' "$*" >>"$FAKE_REBOOT_CALLS" 2>/dev/null || true
+exit 0
