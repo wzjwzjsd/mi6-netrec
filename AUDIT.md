@@ -1,16 +1,21 @@
 # AUDIT — R20 公开导出审计（sanitized snapshot）
 
-> 对象：`mi6-netrec` 公开仓库快照，共 **2 个 commit**：
-> initial `2849c68` = 源仓库 `bb7aa6e`（R18）；第二个 commit = 源仓库 `af3a85a`
-> （R19：SSH 每次启动随机 6 位登录码 + 并行会话 + `ssh-parallel.sh`），叠加在 initial 之上。
-> 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 两次 commit（无旧历史）。
-> 本文件记录：移除清单、R19 增量脱敏、敏感项清理与复查命令、最终规模、构建前置、保留项判断。
+> 对象：`mi6-netrec` 公开仓库快照。截至 2026-12-17 审阅修复前，共 **3 个 commit / 145 个文件**：
+> initial `2849c68` = 源仓库 `bb7aa6e`（R18）；第二个 commit `2318c55` = 源仓库 `af3a85a`
+> （R19：SSH 每次启动随机 6 位登录码 + 并行会话 + `ssh-parallel.sh`）；第三个 commit `0176249` =
+> 双语 README（英文默认 + 中文译文）与 `DESCRIPTION.txt`。**2026-12-17 审阅修复**（R22–R25）作为后续
+> 提交追加，commit 与文件数会继续变化——以 §7 的实时命令为准；逐条修复清单见 [README §10](README.md#10-2026-12-17-review-fixes)。
+> 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 三次 commit（无旧历史）。
+> 本文件记录：移除清单、R19 增量脱敏、敏感项清理与复查命令、当前规模、构建前置、保留项判断、审阅修复核对入口。
 
 ## English summary
 
-Sanitized public snapshot of the Mi 6 network-recovery project, delivered as two commits:
-the R18 initial snapshot (`bb7aa6e`) and an R19 increment (`af3a85a`, per-boot 6-digit SSH
-login code + parallel sessions). The export was produced with `git archive`, then all internal
+Sanitized public snapshot of the Mi 6 network-recovery project, delivered as three commits
+(R18 initial `2849c68`, R19 increment `2318c55` with the per-boot 6-digit SSH login code +
+parallel sessions, and `0176249` adding the bilingual README + `DESCRIPTION.txt`), followed
+by the 2026-12-17 review-fix commit(s) recorded in [README §10](README.md#10-2026-12-17-review-fixes).
+Commit and file counts in §1/§4 are current as of the latest check and grow with the
+review-fix commits; use the live commands in §7. The export was produced with `git archive`, then all internal
 evidence notes
 (`recon/`), large artifacts (`artifacts/`, images, logs, backups), binaries
 (`tools/nura/netrec-gui*`), internal GitHub/SSH setup docs, the internal project plan,
@@ -31,17 +36,20 @@ translation.
 |---|---|
 | 源仓库 | `mi6_netrec`（私有开发仓库）；R18 = `bb7aa6e`，R19 = `af3a85a` |
 | 导出命令 | 第一次 `git archive bb7aa6e`；R19 增量 = `git diff bb7aa6e af3a85a` 应用到已脱敏树 + 新文件按同一规则脱敏 |
-| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件 |
+| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件；双语 README 与 `DESCRIPTION.txt`（2 个新文件） |
 | 不含 | `recon/` 证据簿（含 R19 的 `recon/r19-ssh-notes.md`）、`artifacts/` 产物、任何设备镜像/备份/日志/密钥、`docs/plan.md`、`docs/github-ssh-setup.md`、`tools/github/**` |
-| 历史 | 新仓库 2 个 commit（initial + R19 增量），作者 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
-| 源仓库后续变动 | R19 提交 `af3a85a` 已作为第二个 commit 纳入；此后源仓库无新的工作区改动被导出 |
+| 历史 | 新仓库 3 个 commit（initial + R19 增量 + 双语 README），作者 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关）；2026-12-17 审阅修复提交（docs 提交 + lead 的源码同步提交）在其后追加 |
+| 源仓库后续变动 | R19 提交 `af3a85a` 已作为第二个 commit 纳入；此后源仓库新增的 R22–R25 审阅修复（GUI/运行时/远程/文档）由 lead 统一同步进本仓库 |
 
-### 1.1 两个 commit 的组成
+### 1.1 commit 的组成
 
 | commit | 内容 | 文件数 |
 |---|---|---|
 | initial `2849c68` | 源仓库 `bb7aa6e`（R18）sanitized 导出 | 138 |
-| R19 增量（第二个 commit） | 源仓库 `af3a85a`：5 个新文件 + 5 个修改文件，脱敏后叠加 | +5 → 143 |
+| R19 增量（第二个 commit `2318c55`） | 源仓库 `af3a85a`：5 个新文件 + 5 个修改文件，脱敏后叠加 | +5 → 143 |
+| 双语 README（第三个 commit `0176249`） | 英文默认 `README.md` 重写 + 新增 `README.zh-CN.md`、`DESCRIPTION.txt` + `AUDIT.md` 补双语说明 | +2 → 145 |
+
+> 2026-12-17 审阅修复：docs/README 修复由 R25 提交（不增删文件）；代码/脚本同步由 lead 统一提交（可能新增测试 fixture，文件数随之增加）。同步后请重跑 §7 重新计数。
 
 R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`、`tools/nura/netrec-net.sh`、
 `tools/nura/gui-netrec-ctl.sh`、`gui/scripts/netrec-ctl.sh`）只含 `netrec-ssh.sh` 安装/挂钩与
@@ -70,7 +78,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 |---|---|---|
 | `docs/ssh-auth.md` | 新增 | 主机路径→`$HOME/...`；旧固定密码引用→`changeme`；示例 6 位码 `123456`→`314159`；`~/.ssh/id_ed25519_phone`→`~/.ssh/id_ed25519`；设备 IP 末段改为 `.100`；旧固定 shadow hash 改为文字占位 |
 | `tools/nura/netrec-ssh.sh` | 新增 | 历史固定密码注释→`changeme`；无主机路径/密钥/真实码 |
-| `tools/nura/tests/test-ssh.sh` | 新增 | 主机路径→`$HOME/mi6-src`；旧固定 shadow hash→占位；fixture 6 位码/`123456`→`314159`；假公钥 fixture 去掉 key 形状；测试仍 17/17 通过 |
+| `tools/nura/tests/test-ssh.sh` | 新增 | 主机路径→`$HOME/mi6-src`；旧固定 shadow hash→占位；fixture 6 位码/`123456`→`314159`；假公钥 fixture 去掉 key 形状；R20 时 17/17 通过；R25 起依赖缺失的用例记 `SKIP`、不计 PASS（有 busybox+openssl 时 17/17，无 qemu 时 16 PASS + 1 SKIP） |
 | `tools/remote/ssh-parallel.sh` | 新增 | `~/.ssh/id_ed25519_phone`→`~/.ssh/id_ed25519`；默认 recovery IP 保留示例 `.240`；无密钥/PAT |
 | `tools/remote/test-ssh-parallel.sh` | 新增 | 无主机路径/真实密钥；假密码常量仅测试用；测试仍 13/13 通过 |
 | `tools/build-nura-recovery.sh` | 修改 | 仅新增 `netrec-ssh.sh` 安装/校验行；原有脱敏（`$HOME/mi6-src`、`changeme`、`MyRouter-*`）保留 |
@@ -105,8 +113,9 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 
 ## 4. 最终规模与文件类型
 
-- 文件数：**143**（`git ls-files | wc -l`，2 个 commit；initial 138 + R19 新增 5）
-- 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 11 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
+- 文件数：**145**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2；截至 2026-12-17 审阅修复提交前）
+- commit 数：**3**（`git log --oneline | wc -l`；R20 initial + R19 增量 + 双语 README）；审阅修复提交后递增，以实际 `git log` 为准
+- 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 10.5 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。
 
@@ -116,16 +125,21 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
    Nura/pmOS v26.06 aarch64 的 `linux-postmarketos-qcom-msm8998-6.0-r3.apk`、
    `firmware-xiaomi-sagit-1-r2.apk`、`pd-mapper-1.1-r0.apk`、
    `qcom-diag-0_git20250324-r1.apk`、`apk.static`；Alpine v3.24 main/community 包；
-   宿主 `python3/tar/gzip/cpio/depmod/qemu-aarch64-static`（可选 `7z/openssl/ssh-keygen`）。
+   宿主必需（脚本预检）：`python3`、`tar`、`gzip`、`cpio`、`find`、`sort`、`xz`、`kmod`（`depmod`）、
+   `qemu-aarch64-static`；输入未缓存时用 `curl` 自动下载；`git`（构建报告的版本/dirty 元数据，缺失也可构建）、
+   `openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选。
    不可复现时自行从上游下载——本仓库不附带任何 APK/内核/固件/镜像。
 2. **推荐设备备份**：stock `recovery.img`/`boot.img`（刷前基线校验、回滚）与
    `modem.img`（split 固件审计、运行时固件 staging）需从用户自己的设备导出。
 3. **GUI**：host 需要 `gcc + SDL2`；aarch64 需要 `clang + ld.lld + Alpine musl sysroot`；
    `gui/tools/fetch-vendor.sh` 从上游拉取 LVGL 8.3.11、lv_font_conv、Noto CJK、
    Material Icons、sysroot（均不入库）。生成字体已提交（见 §6，字体许可证）。
-4. **刷写**：`tools/flash-recovery.sh`、`tools/verify-recovery.sh`、
-   `tools/remote/flash-partition.sh` 默认 dry-run；真实写入需显式 `--execute` 且要求
-   原分区备份与回读校验。设备侧临时 root 方案（CVE-2019-2215）仅用于自有设备。
+4. **刷写**：`tools/flash-recovery.sh`、`tools/recover-orig.sh`、
+   `tools/remote/flash-partition.sh` 默认 dry-run，真实写入需显式 `--execute` 且要求
+   原分区备份与回读校验；`tools/remote/flash-partition.sh` 的显式 `--dry-run` 等价默认，
+   与 `--execute` 互斥（同时给出为用法错误，退出码 2）。`tools/verify-recovery.sh` 是
+   **纯只读**校验工具：没有 `--execute`，不会写任何分区。设备侧临时 root 方案（CVE-2019-2215）
+   仅用于自有设备。
 5. **R19 附加（可选）**：主机侧 6 位码/并行会话登录可装 `sshpass`；不装时仍可用公钥
    （`tools/remote/ssh-parallel.sh --key`），password 模式会明确报错提示。
 
@@ -149,11 +163,11 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 ## 7. 一键复查（在仓库根目录执行）
 
 ```sh
-# 0) 两个 commit、文件清单
-git log --oneline | wc -l          # 期望 2（initial 2849c68 + R19 增量）
+# 0) commit 数、作者、文件清单（含 2026-12-17 审阅修复后请以实际为准）
+git log --oneline | wc -l          # R20 + 双语 README 后为 3；审阅修复提交后为 4（或更多）
 git log --format='%h %an <%ae> %s' # 作者均为 mi6-netrec <noreply@example.com>
-git ls-files | wc -l               # 期望 143
-du -sh --exclude=.git .            # 工作树 ~7.7M（含 .git 约 11M）
+git ls-files | wc -l               # R20 + 双语 README 为 145；审阅修复若新增测试/fixture 会增加
+du -sh --exclude=.git .            # 工作树 ~7.7M（含 .git 约 10.5M）
 
 # 1) 无二进制/镜像/备份/日志/压缩包
 find . -type f -not -path './.git/*' -exec file --brief --mime {} \; | grep -v '^text/' | wc -l   # 0
@@ -174,7 +188,8 @@ grep -rInE --exclude=AUDIT.md --exclude-dir=.git '192\.168\.2\.(183|137|121)\b' 
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '(^|[^0-9])123456([^0-9]|$)' .   # 0
 
 # 3) R19 主机单测（不连手机、不碰真实 /etc）
-sh tools/nura/tests/test-ssh.sh          # 期望 17 passed, 0 failed
+sh tools/nura/tests/test-ssh.sh          # 期望 17 passed, 0 skipped, 0 failed
+                                         # （缺 qemu/busybox 时 16 passed, 1 skipped；SKIP 不计 PASS，仅 FAIL 才非零退出）
 bash tools/remote/test-ssh-parallel.sh   # 期望 13 passed, 0 failed
 # 语法：sh -n / bash -n 全部 R19 脚本与修改文件
 
@@ -193,3 +208,23 @@ git status --short                 # 期望空
   个人身份信息；引用的私有 IP 与示例密码均为占位值。
 - 若后续从私有仓库重新导出（或源仓库再前进），请重跑 §7 命令并同步更新本文件；
   R19 提交 `af3a85a` 之后如有新提交，需重新走隔离/脱敏流程。
+- **2026-12-17 审阅修复**：逐条清单（P0/P1/P2 + 修复 + 文件）见 [README.md §10](README.md#10-2026-12-17-review-fixes)
+  与 [README.zh-CN.md §10](README.zh-CN.md#10-2026-12-17-审阅修复记录)。docs/README 修复在本次文档提交；
+  代码/脚本修复由 R22–R24 在私有源仓库完成后由 lead 统一同步；同步后按 §7 重新核对 commit/文件数并更新 §4。
+
+---
+
+## 9. 2026-12-17 审阅修复记录（摘要）
+
+The 2026-12-17 review follow-up (R22–R25) is recorded item by item (3 P0, 17 P1, 10 P2 —
+fix and touched files) in [README.md §10](README.md#10-2026-12-17-review-fixes) and
+[README.zh-CN.md §10](README.zh-CN.md#10-2026-12-17-审阅修复记录). Documentation/README
+fixes are in this docs commit; code/script fixes are synced by the lead's review-fix
+commit. **Review-fix commit: `<to be filled by lead>`.** After syncing, re-run §7 and
+update §4 if the file count changed.
+
+审阅修复（R22–R25，2026-12-17）逐条记录见 [README.md §10](README.md#10-2026-12-17-review-fixes)
+与 [README.zh-CN.md §10](README.zh-CN.md#10-2026-12-17-审阅修复记录)：覆盖 `netrec-review.md`
+的 3 个 P0、17 个 P1、10 个 P2（修复内容 + 改动文件）；docs/README 修复在本次文档提交，
+代码/脚本修复由 lead 的同步提交带入本仓库。**审阅修复 commit：`<由 lead 填写>`。**
+同步后请重跑 §7 命令，若文件数变化请同步更新 §4。

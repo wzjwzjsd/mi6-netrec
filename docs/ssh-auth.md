@@ -211,7 +211,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'ps | grep "[d]ropbear"; ps | grep "
 
 ```sh
 tools/remote/test-ssh-parallel.sh            # 13 个用例
-tools/nura/tests/test-ssh.sh                 # 17 个用例（含真 busybox cryptpw）
+tools/nura/tests/test-ssh.sh                 # 17 个用例（含真 busybox cryptpw）；缺可选依赖时该项记 SKIP、不计 PASS，仅 FAIL 才失败
 ```
 
 ## 5. 安全边界（必读）
@@ -294,6 +294,6 @@ for f in netrec-common.sh netrec-devs.sh netrec-fw.sh netrec-net.sh netrec-wifi.
 | `tools/nura/netrec-net.sh` | source 该库；`start_sshd` → `netrec_ssh_start`（旧镜像 fallback 保留） |
 | `tools/nura/gui-netrec-ctl.sh` | `status` 输出新增 `SSH_CODE=` 行（旧 key 不变） |
 | `tools/remote/ssh-parallel.sh` | 新增：多目标并发 ssh 工具 |
-| `tools/nura/tests/test-ssh.sh` | 新增：17 个 host 单测（真 busybox `cryptpw` + 假 dropbear/netstat） |
+| `tools/nura/tests/test-ssh.sh` | 新增：17 个 host 单测（真 busybox `cryptpw` + 假 dropbear/netstat）；依赖缺失的用例输出 `SKIP` 并单列，不计入 PASS；退出码只由 FAIL 决定（R25 更新） |
 | `tools/remote/test-ssh-parallel.sh` | 新增：13 个 host 单测（假 ssh/sshpass，不连手机） |
 | `recon/r19-ssh-notes.md` | 证据与实现记录 |

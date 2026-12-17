@@ -6,9 +6,9 @@
 > 开机自建 Wi-Fi + SSH + 触屏 GUI，用户态完全跑在内存里，从 recovery 里就能收日志、
 > 传镜像、dd 写分区、回滚分区。
 
-本仓库是 R20 的 **sanitized 公开导出**，分两个 commit、无旧历史（其后另有一个仅文档的双语 README 提交）：
-initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit 叠加源仓库 `af3a85a`
-（**R19：每次启动随机 6 位 SSH 登录码 + 并行会话 + `ssh-parallel.sh`**）。
+本仓库是 R20 的 **sanitized 公开导出**，共三个 commit、无旧历史：initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit `2318c55` 叠加源仓库 `af3a85a`
+（**R19：每次启动随机 6 位 SSH 登录码 + 并行会话 + `ssh-parallel.sh`**）；第三个 commit 加入本双语 README（与 `DESCRIPTION.txt`）。
+**2026-12-17 审阅修复**为之后的提交——逐条清单见 [§10](#10-2026-12-17-审阅修复记录) 与 [AUDIT.md](AUDIT.md)（commit/文件数）。
 仓库**不含** recovery 镜像成品、设备备份/分区表/dump、第三方二进制、密钥、日志与本地路径；
 移除清单与复查方法见 [AUDIT.md](AUDIT.md)。
 
@@ -39,9 +39,9 @@ initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit 叠�
 Nura 路线镜像约 17 MiB（firmware-free），远小于 64 MiB 的 recovery 槽；启动后：
 modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络在线
 （静态 IP + 默认路由）→ dropbear 监听 22/2222（root 公钥登录 + 每次启动随机 6 位码）→ 触屏 GUI
-（1080×1920，自动解绑 fbcon）→ 150 s 内未联网则看门狗自动清 BCB 回 Android。
+（1080×1920，自动解绑 fbcon）→ 240 s（`NETREC_TIMEOUT=240`）内未联网则看门狗自动清 BCB 回 Android。
 
-## 3. 当前状态（R20 导出：R18 `bb7aa6e` + R19 `af3a85a`，2026-12-13）
+## 3. 当前状态（R20 导出：R18 `bb7aa6e` + R19 `af3a85a`，2026-12-13；2026-12-17 审阅修复）
 
 | 项 | 状态 |
 |---|---|
@@ -50,10 +50,10 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | 真机启动 | ✅ Nura recovery 在 recovery 槽真实启动；fbcon 自动解绑、触屏（Synaptics S3330）可用 |
 | 网络 | ✅ Wi-Fi 连接成功（开放网络示例配置）、静态 IP 在线、默认路由/DNS 正常 |
 | SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件（真机验证） |
-| SSH 6 位码 / 并行会话（R19） | ✅ 每次启动随机 6 位登录码（随机 salt 写 `/etc/shadow`，仅本次启动有效），公钥/密码双通道；dropbear fork-per-connection 支持并行会话，`tools/remote/ssh-parallel.sh` 多目标并发；host 单测 `test-ssh.sh` 17/17、`test-ssh-parallel.sh` 13/13，qemu 内镜像 dropbear 密码认证 E2E 通过 |
+| SSH 6 位码 / 并行会话（R19） | ✅ 每次启动随机 6 位登录码（随机 salt 写 `/etc/shadow`，仅本次启动有效），公钥/密码双通道；dropbear fork-per-connection 支持并行会话，`tools/remote/ssh-parallel.sh` 多目标并发；host 单测 `test-ssh.sh`（17 个用例；缺依赖的用例记 `SKIP` 不计 PASS——镜像 busybox + openssl 齐全时 17/17，无 qemu 时 16 PASS + 1 SKIP）、`test-ssh-parallel.sh` 13/13，qemu 内镜像 dropbear 密码认证 E2E 通过 |
 | GUI | ✅ Android 10 / Material Design 2 风格触屏 GUI（诊断/镜像/刷写/回滚/设置等屏，host 截图 + qemu 一致性校验） |
-| 回滚安全网 | ✅ 镜像内看门狗 150 s 未联网自动清 misc BCB → `reboot -f` 回 Android；刷写工具默认 dry-run、写前要求原分区备份 + 回读校验 |
-| 远程刷机端到端 | 🟡 `tools/remote/**` 已就绪（传文件/校验/分区发现/回读/自动回滚，离线自测 54 用例），真实 ROM 全流程刷写在快照时尚未执行 |
+| 回滚安全网 | ✅ 镜像内看门狗 240 s（`NETREC_TIMEOUT=240`）未联网自动清 misc BCB → `reboot -f` 回 Android；`tools/flash-recovery.sh`/`tools/remote/flash-partition.sh` 默认 dry-run，需 `--execute` 且写前要求原分区备份 + 回读校验；`tools/verify-recovery.sh` 为只读校验（无 `--execute`） |
+| 远程刷机端到端 | 🟡 `tools/remote/**` 已就绪（传文件/校验/分区发现/回读/自动回滚，R24 审阅修复后离线自测 72 用例：`--dry-run` 互斥、回滚源截断校验、流式 dd 失败传播、dd 输出 fixture、覆盖冲突拒绝），真实 ROM 全流程刷写在快照时尚未执行 |
 | GUI 刷写页真机联调 | 🟡 部分页面为 host mock/截图验证，真机端到端待继续 |
 
 > 说明：R19 的 6 位码是**临时便利凭据**（仅局域网、空间 1e6、无速率限制、每次启动即换）；
@@ -75,9 +75,8 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | Alpine v3.24 仓库（main/community） | busybox-static、kmod、e2fsprogs、dosfstools、wpa_supplicant、iw、dropbear、qrtr、rmtfs、tqftpserv 等 |
 | **（推荐）设备原始备份** | stock `recovery.img` / `boot.img` 用于刷前基线校验与回滚；stock `modem.img` 用于 split 固件审计（可选 `--modem-img`）与运行时固件 staging |
 
-宿主工具：`python3`、`tar/gzip/cpio`、`kmod`（`depmod`）、`qemu-aarch64-static`、
-`openssl`、`ssh-keygen`（可选），`7z`（可选）。**不需要 root、不需要 pmbootstrap、
-不需要联网以外的特权**。
+宿主工具：构建预检必需 `python3`、`tar`、`gzip`、`cpio`、`find`、`sort`、`xz`、
+`kmod`（`depmod`）、`qemu-aarch64-static`；输入未缓存需自动下载时用 `curl`；`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选；另假定标准 coreutils（`md5sum`/`sha256sum`/`stat`/`awk`/`sed`）。**不需要 root、不需要 pmbootstrap、不需要联网以外的特权**。
 
 用法（纯主机，不碰手机）：
 
@@ -118,8 +117,11 @@ cd gui
 
 - 手机在 Android、Wi-Fi adb 在线，且已有**全分区备份**（至少 `recovery`/`boot`）；
 - 或用已启动的 Nura recovery 的 SSH 通道；
-- `tools/flash-recovery.sh` / `tools/verify-recovery.sh` **默认 dry-run**，只有显式
-  `--execute`（+ 确认）才写 `recovery` 分区；`tools/remote/flash-partition.sh` 同理。
+- `tools/flash-recovery.sh`、`tools/recover-orig.sh`、`tools/remote/flash-partition.sh`
+  **默认 dry-run**，只有显式 `--execute`（+ 确认 / `--yes`）才写 `recovery` 分区；
+  `tools/remote/flash-partition.sh` 也接受显式 `--dry-run`（等价默认），与 `--execute`
+  同时给出则按用法错误拒绝（退出码 2）。
+- `tools/verify-recovery.sh` 是**纯只读**校验工具：没有 `--execute` 开关，不会向任何分区写入。
 
 ## 5. 快速开始（纯主机，不触碰手机）
 
@@ -138,15 +140,16 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 ./tools/nura/selftest-host.sh                 # 需要已构建镜像
 ./tools/nura/tests/test-wifi.sh               # Wi-Fi 后端/ctl 协议
 ./tools/remote/selftest.sh                    # 远程刷写工具离线自测（fake 设备）
-./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测
+./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（SKIP 不计 PASS）
 ./tools/remote/test-ssh-parallel.sh           # R19 并行会话工具单测
 ```
 
 ## 6. 刷写与回滚（高风险，先读文档再动手）
 
 ```sh
-# 只读校验（默认 dry-run）
+# 只读校验（从不写设备；无 --execute 开关）
 ./tools/verify-recovery.sh --image artifacts/nura/netrec-nura.img
+# flash-recovery 默认 dry-run（只有 --execute 才写，写前会 staging 备份）
 ./tools/flash-recovery.sh --image artifacts/nura/netrec-nura.img
 
 # 确认无误后再真正写入（会先 staging 原分区备份、写后回读 md5）
@@ -154,6 +157,7 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 远程（手机已在 Nura recovery、SSH 可达）：
 ./tools/remote/put-file.sh --file artifacts/nura/netrec-nura.img
+# flash-partition.sh：默认 dry-run；显式 --dry-run 等价；与 --execute 同给会被拒绝（退出码 2）
 ./tools/remote/flash-partition.sh --partition recovery \
     --image /cache/images/netrec-nura.img --dry-run
 ```
@@ -176,7 +180,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 ├── README.md                  # 英文完整版（默认显示）
 ├── README.zh-CN.md            # 本文件（中文完整版）
 ├── DESCRIPTION.txt            # GitHub 仓库描述（一行英文）
-├── AUDIT.md                   # R20 公开导出审计（移除清单/敏感信息复查/构建前置）
+├── AUDIT.md                   # R20 公开导出审计（移除清单/敏感信息复查/构建前置；审阅修复计数）
 ├── LICENSE                    # MIT
 ├── docs/                      # 设计与工程笔记（已 sanitized）
 │   ├── nura-recovery.md       #   Nura recovery 镜像：组成/构建/真机验证
@@ -217,6 +221,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 - SSH： [docs/ssh-auth.md](docs/ssh-auth.md)（R19 6 位随机登录码/公钥/并行会话）
 - 安全与事故： [docs/flash-rollback.md](docs/flash-rollback.md)、
   [docs/incident-wlan-wedge.md](docs/incident-wlan-wedge.md)、[docs/rescue-channel.md](docs/rescue-channel.md)
+- 审阅修复： [§10 2026-12-17 审阅修复记录](#10-2026-12-17-审阅修复记录)、[AUDIT.md](AUDIT.md)
 
 > `docs/` 是开发过程中的工程笔记（R1–R19），仍会引用未公开的 `recon/` 证据簿和
 > 本地 `artifacts/` 产物；这些内部材料**不在本仓库发布**，相应引用仅作历史溯源。
@@ -234,8 +239,66 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   mock 验证为主；Wi-Fi 大流量稳定性有已知社区报告，首次使用建议小文件。
 - R19 的 6 位登录码强度有限（1e6、dropbear 无速率限制），仅限可信局域网使用；
   公钥优先，用完回 Android（下次启动码即更换）。
+- Wi-Fi 控制行协议（`netrec-ctl.sh wifi-scan` / `wifi-status` / `wifi-connect`）以 `|`
+  分隔且**不做转义**：SSID 含 `|`（或制表符）会导致字段错位，当前不支持（现实极少见）；
+  状态文件仍是 `key=value`。详见 [docs/wifi-gui.md](docs/wifi-gui.md) §8.7。
 
-## 10. 许可证
+## 10. 2026-12-17 审阅修复记录
+
+针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成，并随审阅修复提交同步到本公开仓库；文档与工具修复在本次 README/docs 提交中（R25）。
+
+> commit 指代：docs/README 提交见 `git log` 最新 `docs:` 提交；源码同步 / 审阅修复提交 = **`<由 lead 填写>`**。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值。
+
+### P0
+
+| # | 问题 | 修复 | 主要文件 |
+|---|---|---|---|
+| P0-1 | GUI 刷机页解析 `flash_*` 键名，而 `flash-status` 输出 `state=/percent=/...`，两套零交集 | 统一为 ctl 键名（`state/percent/written/total/speed/image/dryrun/message/error`；C 端保留 `flash_*` 别名）；用真 ctl 输出做 fixture 测试 | `gui/src/backend_shell.c`、`gui/src/*`、`tools/nura/gui-netrec-ctl.sh`、`gui/scripts/netrec-ctl.sh`、`gui/tests/**` |
+| P0-2 | GUI 连上 Wi-Fi 后不写 `ONLINE` → 看门狗到点 `reboot -f` 杀 SSH | 连接 worker 成功路径 `mark_online`；看门狗判定 `ONLINE` 文件 **或**（`ip_any_assigned && ssh_listening`） | `tools/nura/netrec-wifi.sh`、`tools/nura/netrec-watchdog.sh`、`tools/nura/tests/**` |
+| P0-3 | `flash-partition.sh` 的「终止」用 `rc_bad` 不退出；FAIL 仍退出 0；`NETREC_DEV_*` 覆盖可映射到同一分区 | 终止分支改 `rc_die`（不再把退出码拼进 ERROR 文本）；有 FAIL 非零退出；拒绝冲突/重叠的设备覆盖 | `tools/remote/flash-partition.sh`、`tools/remote/remote-common.sh`、`tools/remote/selftest.sh` |
+
+### P1
+
+| # | 问题 | 修复 | 主要文件 |
+|---|---|---|---|
+| P1-4 | `msg()` 写 stdout，污染 `$(find_or_fetch ...)` 捕获 | 构建/下载消息改走 stderr | `tools/build-nura-recovery.sh` |
+| P1-5 | 被公开导出删除的 `tools/nura/netrec-gui` 是硬依赖但不在预检 | 预检 GUI 二进制并给出可操作提示；支持 `NETREC_GUI_BIN` 覆盖 | `tools/build-nura-recovery.sh` |
+| P1-6 | 无公钥时不创建 `authorized_keys`，却被列为必需文件 | 始终创建 `authorized_keys`（0600，可为空）；warn 文案改为「每次启动 6 位码 + 可选公钥」 | `tools/build-nura-recovery.sh` |
+| P1-7 | `GIT_DIRTY=$(... \| wc -l \|\| echo "?")` 在 `pipefail` 下得到 `"0\n?"`（无 git 时必现） | `GIT_REV`/`GIT_DIRTY` 改为显式 if/else 数值兜底；无 git 也可构建 | `tools/build-nura-recovery.sh` |
+| P1-8 | `FLASH_CANCEL` 不更新 `st->flash` | 取消后更新状态（idle/cancelled）、清错误并刷新 UI | `gui/src/backend_shell.c`、`gui/tests/**` |
+| P1-9 | 流式写远端命令以 `; sync` 结尾，dd 失败仍退出 0 | 命令链传播 dd 失败（`&& sync && flush`） | `tools/remote/remote-common.sh` |
+| P1-10 | `flash-recovery.sh` 只认 BSD dd `N bytes transferred`；Android toybox 输出 `N bytes (…) copied` | 两种格式都接受（并保留 records 兜底）；仍以 md5 为主判据 | `tools/flash-recovery.sh` |
+| P1-11 | 回滚回读只比 `DEV_BACKUP_SIZE`，不校验备份尺寸等于分区 | 回滚前要求备份尺寸/md5 等于目标分区；回读与分区尺寸比较 | `tools/remote/flash-partition.sh` |
+| P1-12 | `netrec_cmd_capture` 不看子进程退出码；缓冲满 SIGKILL 后仍按成功返回 | 返回真实退出码/明确的超时-溢出错误；调用方展示失败 | `gui/src/backend_util.c`、`gui/src/backend_shell.c` |
+| P1-13 | GUI 主线程同步跑 ctl（最坏约 18 s 冻结） | ctl 调用改为异步/轮询并设超时上限 | `gui/src/backend_shell.c`、`gui/src/*` |
+| P1-14 | 「重启到 Recovery」读 `MISC_PART` 但配置是 `MISC_PART_DEV`；镜像无 by-name misc | 按 `DEV_MISC` → `MISC_PART_DEV` → `MISC_PART` → 扫描回退解析；写 BCB 前后校验 | `tools/nura/gui-netrec-ctl.sh`、`gui/scripts/netrec-ctl.sh`、tests |
+| P1-15 | 坏 saved Wi-Fi profile 无条件优先、失败不回退 | saved profile 失败自动回退内置 `wpa_supplicant.conf`；失败记录日志、不循环 | `tools/nura/netrec-net.sh`、`tools/nura/tests/**` |
+| P1-16 | 触摸探测失败不关 fd，日志却称 running without touch | 失败路径关 fd、`ts_fd=-1`、警告准确 | `gui/src/platform/platform_fbdev.c` |
+| P1-17 | 文档/示例用 `--dry-run`，但 `flash-partition.sh` 无此参数 | 脚本接受显式 `--dry-run`（默认即 dry-run；与 `--execute` 同给为用法错误，退出码 2）；文档同步 | `tools/remote/flash-partition.sh`、`docs/recovery-workflow.md`、`README*.md` |
+| P1-18 | README/AUDIT 把 `verify-recovery.sh` 写成「默认 dry-run、加 `--execute`」 | 修正：`verify-recovery.sh` 纯只读、无 `--execute`；`flash-recovery.sh`/`recover-orig.sh`/`flash-partition.sh` 默认 dry-run、显式 `--execute` 才写 | `README.md`、`README.zh-CN.md`、`AUDIT.md`、`docs/recovery-workflow.md`、`docs/flash-rollback.md` |
+| P1-19 | AUDIT 写「2 个 commit / 143 文件」 | 更新为当前真实值（审阅修复提交前 3 commits / 145 文件）+ 实时核对命令；计数随审阅修复提交变化 | `AUDIT.md` |
+| P1-20 | 主机工具清单漏 `xz` | 补 `xz` 与完整 `need_cmd` 集合，并说明 `curl`/`git`/`openssl`/`ssh-keygen`/`7z` 何时需要 | `README.md`、`README.zh-CN.md`、`AUDIT.md`、`docs/nura-recovery.md`、源仓库 `README.md` |
+
+### P2
+
+| # | 问题 | 修复 | 主要文件 |
+|---|---|---|---|
+| P2-1 | `inject-netrec.py --pad` 校验必失败；`--no-verify` 定义后从未引用 | `--pad`：校验镜像 == 分区大小且尾部全零；`--verify` 接受零填充镜像；`--no-verify` 真正跳过校验（报告记 `verify.skipped`）；文档同步 | `tools/inject-netrec.py`、`docs/build-pipeline.md` |
+| P2-2 | `test-ssh.sh` 把 SKIP 计为 PASS | `SKIP` 单列、不计 PASS；退出码只由 FAIL 决定；文档更新 | `tools/nura/tests/test-ssh.sh`、`docs/ssh-auth.md` |
+| P2-3 | `gui/README.md` aarch64 体积 1.79 MB 过期 | 更新为约 2.0 MB（1,989,280 B；以 `ls -l` 为准） | `gui/README.md` |
+| P2-4 | Wi-Fi `\|` 行协议不转义 | 记录为已知限制（协议不改）；README 与 wifi-gui 文档 | `README.md`、`README.zh-CN.md`、`docs/wifi-gui.md`、`gui/README.md` |
+| P2-5 | `NETREC_TIMEOUT` 三处不一致（conf 240 / common 150 / 文档 150） | 统一为 **240**（conf、common 默认、watchdog 注释/日志、build report）并更新文档 | `tools/nura/etc/netrec/netrec.conf`、`tools/nura/netrec-common.sh`、`tools/nura/netrec-watchdog.sh`、`tools/build-nura-recovery.sh`、README/docs |
+| P2-6 | `--src` 不改变 `WORK`/`CACHE` | 参数解析后再派生 `WORK`/`CACHE` | `tools/build-nura-recovery.sh` |
+| P2-7 | POSIX 声明脚本里用了 bashism `${NETREC_SSH_PORTS// / or }` | 改 POSIX shell 写法 | `tools/nura/netrec-net.sh` |
+| P2-8 | SSID 为空时 `memcpy(dst, src, n)` 自我拷贝 | 加自我拷贝保护 | `gui/src/backend_shell.c` |
+| P2-9 | capture 缓冲满 SIGKILL 子进程后仍按成功返回 | 向调用方返回明确的溢出错误 | `gui/src/backend_util.c` |
+| P2-10 | `selftest-host.sh` 的 `sh -n` 清单不全；构建期无语法闸门 | 补齐 selftest 语法清单；构建期加 `sh -n` 闸门 | `tools/remote/selftest.sh`、`tools/build-nura-recovery.sh` |
+
+刻意不改：Wi-Fi 行协议本身（仅作为已知限制记录）、`--execute` 守卫下的刷写行为语义。
+
+---
+
+## 11. 许可证
 
 - 本仓库原创代码与文档：**MIT License**，见 [LICENSE](LICENSE)。
 - `gui/src/font/*.c` 为脚本从 **Noto Sans CJK**（SIL OFL 1.1）与 **Material Icons**

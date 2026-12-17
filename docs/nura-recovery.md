@@ -3,6 +3,7 @@
 > 任务 task-14 · 作者 r13-nura-image · 2026-12-13 · 证据簿：`recon/r13-notes.md`
 > 方法：**纯主机侧**（下载/解包 apk、读内核源码、装配 initramfs、拼 bootimg、静态校验）；**未操作手机**。
 > 标记：✅ 已证实（有源码/命令输出）· 🟡 待真机 · ❌ 证伪/否定
+> 快照说明：本文是 R13 镜像（19,271,680 B，含触屏 GUI）的记录；后续 R14/R18 更新了 GUI，R20 起为 firmware-free 构建（约 17.1 MiB），体积/校验值以最新构建产物为准；看门狗超时已于 R23/R25 统一为 `NETREC_TIMEOUT=240`。
 
 ---
 
@@ -16,7 +17,7 @@
 | **形态** | Android bootimg v0（recovery 布局）：kernel = pmOS 6.0 `vmlinuz`(5,839,042 B) + sagit DTB(74,714 B, append-dtb)；ramdisk = 自建最小 initramfs（gzip cpio，24,320,512 B → 12,792,395 B，855 条目） |
 | **启动后提供** | Wi-Fi（wpa_supplicant + ath10k_snoc，开放 SSID `MyRouter-2.4G`/`5G`）→ 静态 IP `192.168.2.240/24` → dropbear sshd（root，端口 22 与 2222，免密公钥 `~/.ssh/id_ed25519`）→ 日志落 `/cache/nura-netrec.log` + `/cache/nura-dmesg.log` |
 | **modem 固件结论** | ✅ **内核 6.0 的 `q6v5_mss` 原生支持 split 固件**：运行时把 stock modem 分区里的 `modem.mdt`(8,412 B) 软链为 `modem.mbn`，内核会自动请求 `modem.b02..b28` 段文件。**56.4 MB 单文件 `modem.mbn` 不需要进镜像**（既不用 pil-squasher，也不用 unbind/rebind） |
-| **安全网** | 150 s 内没有 wlan0+IP+sshd → 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android） |
+| **安全网** | 240 s 内没有 wlan0+IP+sshd（`NETREC_TIMEOUT=240`）→ 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android） |
 | **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 46/46 ✅、重建 **md5 可复现** ✅ |
 | **构建** | `mi6-netrec/tools/build-nura-recovery.sh`（输入 r12-src 缓存；热缓存 ~25 s，冷启动 ~2 min 需网络装 Alpine 包） |
 | **真机首测** | 见 §5 检查单（刷入命令由 lead 用现有 `tools/flash-recovery.sh`） |
@@ -137,7 +138,7 @@ sagit DTS（`msm8998-xiaomi-sagit.dts` L510-517，DTB `strings` 亦可见）：
 
 | stage | 动作 | 超时/失败处理 |
 |---|---|---|
-| 0 | 挂 proc/sys/devtmpfs/devpts/tmpfs/pstore；**先启动 150 s 看门狗**；打印 banner | — |
+| 0 | 挂 proc/sys/devtmpfs/devpts/tmpfs/pstore；**先启动 240 s 看门狗**（`NETREC_TIMEOUT=240`）；打印 banner | — |
 | 1 | 挂 `/cache`（ext4，尺寸 256 MiB 唯一签名发现，兜底 `/dev/sda16`）→ 日志切换为 `/cache/nura-netrec.log`；之后所有 `dmesg` 转存 `/cache/nura-dmesg.log` | 15 s 内挂不上则只写 tmpfs/console，继续 |
 | 2 | 设备发现（不依赖 udev：按 sysfs 扇区数签名，见 `netrec-devs.sh`）：modem=192 MiB 唯一、misc=与 cache 同 LUN 的 4 MiB 唯一、rmtfs `by-partlabel` 由尺寸签名推导（fsg/fsc/modemst1/modemst2）；固件布置（§3.4） | 缺失则记录并降级继续 |
 | 3 | modprobe `qcom_q6v5_mss`（仅注册 rproc，不自动启动）/`qrtr`/`qrtr-smd`/`rmtfs_mem`；后台加载 `msm`（DRM 显示）+ `i2c-qup`/`rmi_i2c`（触摸）；起 `tqftpserv` → `rmtfs -s -P -r` → `pd-mapper` → `diag-router` | daemon 失败仅记录 |
@@ -146,7 +147,7 @@ sagit DTS（`msm8998-xiaomi-sagit.dts` L510-517，DTB `strings` 亦可见）：
 | 6 | `wpa_supplicant -B -Dnl80211` 连开放 SSID（2.4G 优先/5G），轮询关联 45 s（再 reassociate 一次），配 `192.168.2.240/24` + 默认路由 + DNS `192.168.2.1` | 失败记录后由看门狗兜底 |
 | 7 | `dropbear -R -B -p 22 -p 2222`，10 s 内确认监听 | 失败记录 |
 | OK | 置 `/run/netrec.online`；**清 misc BCB**（普通 reboot 回 Android）；`dmesg` 落盘；进入 30 s 监督循环（刷新日志/dmesg、dropbear 掉了重启） | — |
-| watchdog | 150 s 内无 online → 清 `misc`（sda9）前 4 KiB BCB → `sync` → `reboot -f` | 这是无 USB 情况下的自动回 Android 安全网 |
+| watchdog | 240 s 内无 online → 清 `misc`（sda9）前 4 KiB BCB → `sync` → `reboot -f` | 这是无 USB 情况下的自动回 Android 安全网 |
 
 设备侧排障：tty1（console=tty1，DRM fbdev）显示日志；`netrec-ctl status|log [N]|dmesg [N]|retry-net|retry-wifi|reboot-android|reboot-recovery|bcb|fw|iface`。
 
@@ -202,7 +203,7 @@ adb -s 192.168.2.100:5555 shell
 | 20–60 s | modem：`qcom_q6v5_mss` load → `remoteproc running`；hack：`ath10k` fake MSA | `grep -iE 'q6v5|mss|PAS|auth' nura-dmesg.log` |
 | 40–90 s | `wlan0` 出现 → wpa_supplicant 关联 `MyRouter-2.4G/5G` | `grep -iE 'ath10k|wlfw|board|qmi' nura-dmesg.log` |
 | 60–110 s | 静态 IP `192.168.2.240` + dropbear 监听 22/2222 → online 标志 + 清 BCB | log 里 `wifi: FAILED` / `sshd: dropbear did not listen` |
-| >150 s | **若仍未 online：看门狗自动清 misc BCB → reboot -f → 自动回 Android** | 回 Android 后读 `/cache/nura-*.log`（这就是远程调试闭环） |
+| >240 s | **若仍未 online：看门狗自动清 misc BCB → reboot -f → 自动回 Android** | 回 Android 后读 `/cache/nura-*.log`（这就是远程调试闭环） |
 
 ### 5.3 成功验证（主机侧）
 
@@ -215,7 +216,7 @@ ssh -i ~/.ssh/id_ed25519 -p 22 root@192.168.2.240 'netrec-ctl status'
 
 ### 5.4 失败回滚（boot 从未改动，Android 始终可启动）
 
-1. **自动**：150 s 看门狗 → 清 misc BCB → `reboot -f` → Android；随后（Android 无线 adb/root）取日志：
+1. **自动**：240 s 看门狗 → 清 misc BCB → `reboot -f` → Android；随后（Android 无线 adb/root）取日志：
    `/data/local/tmp/exploit1 0 "cat /cache/nura-netrec.log"`、`... "cat /cache/nura-dmesg.log"`。
 2. **手动**：长按电源 10 s 强制重启；若 bootloader 仍进 recovery（BCB 未清成功），在 Android root shell 里：
    ```sh
@@ -244,7 +245,7 @@ ssh -i ~/.ssh/id_ed25519 -p 22 root@192.168.2.240 'netrec-ctl status'
 | `/cache` ext4 挂载 rw | 🟡 低 | 内核 `CONFIG_EXT4_FS=y`（**内建**，已核对 config）；挂不上则日志只到 tty1/tmpfs（看门狗仍工作） |
 | 平台差异导致 msm DRM/tty1 不亮 | 🟡 中低 | 不影响网络/recovery；日志以 `/cache` 为准；后续再做 GUI |
 | Wi-Fi 大流量稳定性（5GHz 崩溃） | 🟡 中 | R12 issue #44；首测先小文件，后续加固 |
-| 看门狗误杀（modem 慢于 150 s） | 🟡 低 | 超时可改 `/etc/netrec/netrec.conf` 后重建；首测日志会显示卡在哪个 stage |
+| 看门狗误杀（modem 慢于 240 s） | 🟡 低 | 超时可改 `/etc/netrec/netrec.conf` 的 `NETREC_TIMEOUT` 后重建；首测日志会显示卡在哪个 stage |
 | 未验证：pstore/ramoops 跨系统读取 | — | 不依赖；全部以 `/cache` 日志为准 |
 
 ---
@@ -263,7 +264,7 @@ cd $HOME/mi6-netrec
   | `pmrepo/apk/fast/firmware-xiaomi-sagit-1-r2.apk` | `8da71db03265d63b368e8fee71f7604c` |
   | `pmrepo/apk/v2606/pd-mapper-1.1-r0.apk` | `936b6660e654b6d113560514fc456111` |
   | `pmrepo/apk/v2606/qcom-diag-0_git20250324-r1.apk` | `b1f60e0980e9e5406cb7df25489fadf0` |
-- 依赖主机工具：`python3`、`tar/gzip/cpio`、`depmod`、`qemu-aarch64-static`、可选 `7z`/`openssl`/`ssh-keygen`；**不需要 root、不需要 pmbootstrap、不碰手机**。
+- 依赖主机工具：`python3`、`tar`/`gzip`/`cpio`、`find`/`sort`、`xz`、`depmod`（kmod）、`qemu-aarch64-static`；可选 `curl`（仅当输入未缓存、需要自动下载时）、`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`7z`（仅 `--modem-img`）、`openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）；**不需要 root、不需要 pmbootstrap、不碰手机**。
 - 首次构建：`apk.static`(aarch64 under qemu) 从阿里云 Alpine v3.24 装 31 个包并缓存成 `r12-src/r13/cache/rootfs-base-alpine324-aarch64.tar.gz`；之后热缓存 ~25 s。
 - 可复现性：`--reproducible` cpio + 固定 mtime + `gzip -9n` → 连续两次构建 md5 相同（已实测）。
 - 常用选项：`--pubkey FILE`（替换 authorized_keys）、`--modem-img FILE`（额外跑 stock 固件 split audit 并写报告）、`--rebuild-rootfs`（丢弃缓存重装 Alpine）、`--no-reproducible`。
@@ -303,7 +304,7 @@ cd $HOME/mi6-netrec
 | 3 | stock split modem 固件过 PAS/TZ 并到 `running` | `remoteproc state=running`；`qrtr-lookup` 出现 WLFW |
 | 4 | ath10k WCN3990 → wlan0 → 关联开放 SSID | `wlan0`/`wifi: associated` |
 | 5 | 静态 IP + dropbear 22/2222 从主机可达 | §5.3 |
-| 6 | 看门狗 150 s 回 Android 路径（含 misc BCB 清零） | 故意断 Wi-Fi 或改错 SSID 做一次负向测试 |
+| 6 | 看门狗 240 s 回 Android 路径（含 misc BCB 清零） | 故意断 Wi-Fi 或改错 SSID 做一次负向测试 |
 | 7 | msm DRM/tty1 显示、触摸（GUI 后续） | 首测时看屏幕 |
 
 ---
@@ -314,7 +315,7 @@ R14 的触屏 GUI 已合入本镜像：
 
 | 路径 | 内容 |
 |---|---|
-| `/usr/bin/netrec-gui` | aarch64 静态 ELF（1,255,952 B，musl，LVGL fbdev 后端） |
+| `/usr/bin/netrec-gui` | aarch64 静态 ELF（R14 初版 1,255,952 B；R18 加入 Wi-Fi 扫描/连接页后约 2.0 MB / 1,989,280 B，以 `tools/nura/netrec-gui` 为准；musl，LVGL fbdev 后端） |
 | `/usr/share/netrec/netrec-gui.sh` | 启动器：解绑 fbcon、等 `/dev/fb0`（≤15s）、自动探测 rmi4 触摸（≤10s），再 exec GUI |
 | `/usr/share/netrec/netrec-ctl.sh` | GUI ↔ recovery 的唯一桥（status/images/flash/rollback/reboot 的 key=value 协议） |
 | `/etc/netrec/netrec.conf` | 已加 GUI 段：`FLASH_DRYRUN=1`、`ROLLBACK_EXECUTE=0`、镜像目录 `/images /cache/images`、目标分区 `/dev/sda15`、日志 `/cache/nura-netrec.log` |
@@ -323,7 +324,7 @@ R14 的触屏 GUI 已合入本镜像：
 - GUI 在联网之后启动：开机前几秒仍由 VT console 显示内核日志（方便首测观察）；
 - GUI 日志：`/cache/nura-gui.log`（持久化，失败回 Android 后可读）；
 - 刷写默认**试运行**（`FLASH_DRYRUN=1`），真实写入需改配置；`netrec-ctl.sh` 的 reboot recovery 会先写 misc BCB；
-- 镜像体积 18.38 MiB（GUI 约 +0.55 MiB gzip），余量 45.6 MiB。
+- 镜像体积 18.38 MiB（R13 快照；GUI 约 +0.55 MiB gzip，余量 45.6 MiB；后续 firmware-free 构建约 17.1 MiB，以实际产物为准）。
 
 ---
 

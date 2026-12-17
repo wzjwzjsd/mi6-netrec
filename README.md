@@ -7,10 +7,12 @@
 > its own Wi-Fi + SSH + touch GUI, runs entirely in user space in RAM, and can collect
 > logs, transfer images, `dd` partitions and roll back partitions from within recovery.
 
-This repository is the **sanitized public export** of R20, delivered as two commits with
-no old history (a later docs-only commit adds the bilingual README): initial `2849c68` =
-source repo `bb7aa6e` (R18 state); the second commit adds source repo `af3a85a`
-(**R19: a random 6-digit SSH login code per boot + parallel sessions + `ssh-parallel.sh`**).
+This repository is the **sanitized public export** of R20, delivered as three commits with
+no old history: initial `2849c68` = source repo `bb7aa6e` (R18 state); the second commit
+`2318c55` adds source repo `af3a85a` (**R19: a random 6-digit SSH login code per boot +
+parallel sessions + `ssh-parallel.sh`**); the third commit adds this bilingual README (and
+`DESCRIPTION.txt`). The **2026-12-17 review fixes** are a later commit — see
+[§10](#10-2026-12-17-review-fixes) and [AUDIT.md](AUDIT.md) for the exact commit/file counts.
 The export is source-only: it **does not contain** recovery image builds, device
 backups/partition tables/dumps, third-party binaries, keys, logs or local paths, and build
 inputs (Nura/pmOS APKs, Alpine packages) must be supplied by the user. See
@@ -48,10 +50,10 @@ The Nura route image is about 17 MiB (firmware-free), far below the 64 MiB recov
 Once booted: modem running at 6.4 s → ath10k probe at 8.2 s → Wi-Fi association at 13 s →
 network online at 14 s (static IP + default route) → dropbear listening on 22/2222 (root
 public-key login + a random 6-digit code per boot) → touch GUI (1080×1920, fbcon
-auto-unbound) → if not online within 150 s, the watchdog clears the misc BCB and returns
-to Android.
+auto-unbound) → if not online within 240 s (`NETREC_TIMEOUT=240`), the watchdog clears the
+misc BCB and returns to Android.
 
-## 3. Current status (R20 export: R18 `bb7aa6e` + R19 `af3a85a`, 2026-12-13)
+## 3. Current status (R20 export: R18 `bb7aa6e` + R19 `af3a85a`, 2026-12-13; review fixes 2026-12-17)
 
 | Item | Status |
 |---|---|
@@ -60,10 +62,10 @@ to Android.
 | real-device boot | ✅ Nura recovery really boots from the recovery slot; fbcon auto-unbound, touch (Synaptics S3330) works |
 | network | ✅ Wi-Fi association succeeds (example open-network config), static IP online, default route/DNS work |
 | SSH | ✅ dropbear on 22/2222, passwordless root public-key login; logs, screenshots and file transfers work remotely (verified on device) |
-| SSH 6-digit code / parallel sessions (R19) | ✅ random 6-digit login code per boot (random salt written to `/etc/shadow`, valid for this boot only), both public-key and password channels; dropbear fork-per-connection supports parallel sessions, `tools/remote/ssh-parallel.sh` runs commands on multiple targets concurrently; host unit tests `test-ssh.sh` 17/17, `test-ssh-parallel.sh` 13/13, dropbear password-auth E2E passes inside the qemu image |
+| SSH 6-digit code / parallel sessions (R19) | ✅ random 6-digit login code per boot (random salt written to `/etc/shadow`, valid for this boot only), both public-key and password channels; dropbear fork-per-connection supports parallel sessions, `tools/remote/ssh-parallel.sh` runs commands on multiple targets concurrently; host unit tests `test-ssh.sh` (17 cases; dependency-gated cases report `SKIP`, not `PASS` — 17/17 with image busybox + openssl, 16 PASS + 1 SKIP without qemu), `test-ssh-parallel.sh` 13/13, dropbear password-auth E2E passes inside the qemu image |
 | GUI | ✅ Android 10 / Material Design 2 style touch GUI (diagnostics/image/flash/rollback/settings screens, host screenshots + qemu consistency checks) |
-| rollback safety net | ✅ in-image watchdog clears the misc BCB and `reboot -f`s back to Android if not online within 150 s; flash tools default to dry-run and require a partition backup + read-back verification before writing |
-| remote flashing end-to-end | 🟡 `tools/remote/**` is ready (file transfer/verification/partition discovery/read-back/auto rollback, 54 offline test cases); a full real-ROM flash flow had not been executed at snapshot time |
+| rollback safety net | ✅ in-image watchdog clears the misc BCB and `reboot -f`s back to Android if not online within 240 s (`NETREC_TIMEOUT=240`); `tools/flash-recovery.sh` and `tools/remote/flash-partition.sh` default to dry-run and require `--execute` plus a partition backup + read-back verification before writing; `tools/verify-recovery.sh` is read-only verification (no `--execute`) |
+| remote flashing end-to-end | 🟡 `tools/remote/**` is ready (file transfer/verification/partition discovery/read-back/auto rollback, 72 offline test cases after the R24 review fixes: `--dry-run` exclusivity, backup truncation checks, streamed dd failure propagation, dd-output fixtures, override-conflict rejection); a full real-ROM flash flow had not been executed at snapshot time |
 | GUI flash-page on-device integration | 🟡 some screens are verified with host mocks/screenshots only; on-device end-to-end is still to be done |
 
 > Note: the R19 6-digit code is a **temporary convenience credential** (LAN only, 1e6
@@ -87,9 +89,13 @@ to Android.
 | Alpine v3.24 repositories (main/community) | busybox-static, kmod, e2fsprogs, dosfstools, wpa_supplicant, iw, dropbear, qrtr, rmtfs, tqftpserv, etc. |
 | **(recommended) original device backup** | stock `recovery.img` / `boot.img` for pre-flash baseline verification and rollback; stock `modem.img` for the split-firmware audit (optional `--modem-img`) and runtime firmware staging |
 
-Host tools: `python3`, `tar/gzip/cpio`, `kmod` (`depmod`), `qemu-aarch64-static`,
-`openssl`, `ssh-keygen` (optional), `7z` (optional). **No root, no pmbootstrap, no
-privileges beyond network access are needed.**
+Host tools: required by the build's preflight — `python3`, `tar`, `gzip`, `cpio`, `find`,
+`sort`, `xz`, `kmod` (`depmod`), `qemu-aarch64-static`; `curl` is used automatically only
+when build inputs are not cached and must be downloaded; `git` (version/dirty metadata in
+the build report — optional, the build also works without it), `openssl` (root password
+hash fallback), `ssh-keygen` (key fingerprint) and `7z` (only with `--modem-img`) are
+optional. Standard coreutils (`md5sum`, `sha256sum`, `stat`, `awk`, `sed`) are assumed.
+**No root, no pmbootstrap, no privileges beyond network access are needed.**
 
 Usage (pure host, no phone involved):
 
@@ -132,9 +138,13 @@ cd gui
 - the phone is in Android, Wi-Fi adb is online, and a **full partition backup** has been
   taken (at least `recovery`/`boot`);
 - or the SSH channel of an already-booted Nura recovery is available;
-- `tools/flash-recovery.sh` / `tools/verify-recovery.sh` **default to dry-run**; only an
-  explicit `--execute` (plus confirmation) writes the `recovery` partition;
-  `tools/remote/flash-partition.sh` behaves the same.
+- `tools/flash-recovery.sh`, `tools/recover-orig.sh` and `tools/remote/flash-partition.sh`
+  **default to dry-run**; only an explicit `--execute` (plus confirmation / `--yes`) writes
+  the `recovery` partition. `tools/remote/flash-partition.sh` also accepts an explicit
+  `--dry-run` (equivalent to the default); combining `--dry-run` with `--execute` is
+  rejected as a usage error (exit 2).
+- `tools/verify-recovery.sh` is a **read-only** verification tool: it has no `--execute`
+  switch and never writes to any partition.
 
 ## 5. Quick start (pure host, no phone touched)
 
@@ -153,15 +163,16 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 ./tools/nura/selftest-host.sh                 # needs a built image
 ./tools/nura/tests/test-wifi.sh               # Wi-Fi backend/ctl protocol
 ./tools/remote/selftest.sh                    # remote flashing tools offline self-test (fake device)
-./tools/nura/tests/test-ssh.sh                # R19 6-digit code/sshd/shadow/status unit tests
+./tools/nura/tests/test-ssh.sh                # R19 6-digit code/sshd/shadow/status unit tests (SKIP ≠ PASS)
 ./tools/remote/test-ssh-parallel.sh           # R19 parallel-session tool unit tests
 ```
 
 ## 6. Flashing and rollback (high risk — read the docs before acting)
 
 ```sh
-# read-only verification (dry-run by default)
+# read-only verification (never writes; no --execute switch)
 ./tools/verify-recovery.sh --image artifacts/nura/netrec-nura.img
+# flash-recovery dry-run (default; only --execute writes, after staging a backup)
 ./tools/flash-recovery.sh --image artifacts/nura/netrec-nura.img
 
 # only after confirming, actually write (the original partition is staged as a backup first, md5 read back afterwards)
@@ -169,6 +180,8 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # remote (phone already in Nura recovery, SSH reachable):
 ./tools/remote/put-file.sh --file artifacts/nura/netrec-nura.img
+# flash-partition.sh: default dry-run; explicit --dry-run is equivalent;
+# combining --dry-run and --execute is rejected (exit 2)
 ./tools/remote/flash-partition.sh --partition recovery \
     --image /cache/images/netrec-nura.img --dry-run
 ```
@@ -192,7 +205,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 ├── README.md                  # this file (English, default)
 ├── README.zh-CN.md            # Chinese translation
 ├── DESCRIPTION.txt            # one-line GitHub repository description
-├── AUDIT.md                   # R20 public-export audit (removal list/sensitive-item re-check/build prerequisites)
+├── AUDIT.md                   # R20 public-export audit (removal list/sensitive-item re-check/build prerequisites; review-fix counts)
 ├── LICENSE                    # MIT
 ├── docs/                      # design and engineering notes (sanitized)
 │   ├── nura-recovery.md       #   Nura recovery image: composition/build/device verification
@@ -233,6 +246,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 - SSH: [docs/ssh-auth.md](docs/ssh-auth.md) (R19 6-digit random login code/public key/parallel sessions)
 - Safety and incidents: [docs/flash-rollback.md](docs/flash-rollback.md),
   [docs/incident-wlan-wedge.md](docs/incident-wlan-wedge.md), [docs/rescue-channel.md](docs/rescue-channel.md)
+- Review fixes: [§10 2026-12-17 review fixes](#10-2026-12-17-review-fixes), [AUDIT.md](AUDIT.md)
 
 > `docs/` are engineering notes from development (R1–R19) and still reference the
 > unpublished `recon/` evidence book and local `artifacts/` outputs; those internal
@@ -260,8 +274,73 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 - The R19 6-digit login code has limited strength (1e6 space, dropbear has no rate
   limiting); use it on a trusted LAN only. Prefer the public key and return to Android
   when done (the code changes on the next boot).
+- The Wi-Fi control line protocol (`netrec-ctl.sh wifi-scan` / `wifi-status` / `wifi-connect`)
+  is `|`-delimited **without escaping**: an SSID containing `|` (or a tab) misaligns the
+  fields and is unsupported (rare in practice). State files remain `key=value`. See
+  [docs/wifi-gui.md](docs/wifi-gui.md) §8.7.
 
-## 10. License
+## 10. 2026-12-17 review fixes
+
+Fixes for the external code review (`netrec-review.md`, 2026-12-17). Code/script fixes were
+implemented in the private source repo by R22 (GUI/ctl), R23 (runtime/build) and R24
+(remote/flash) and are synced into this public repo by the review-fix commit; documentation
+and tool fixes are in this README/docs commit (R25).
+
+> Commit references: docs/README commit = `git log` (latest `docs:` commit); source-sync /
+> review-fix commit = **`<to be filled by lead>`**. File lists below identify every touched
+> path; file counts in [AUDIT.md](AUDIT.md) are updated for the current state.
+
+### P0
+
+| # | Issue | Fix | Main files |
+|---|---|---|---|
+| P0-1 | GUI flash page parsed `flash_*` keys while `flash-status` emitted `state=/percent=/...` (zero intersection) | keys unified on the ctl names (`state/percent/written/total/speed/image/dryrun/message/error`; C keeps `flash_*` aliases); fixture tests built from real ctl output | `gui/src/backend_shell.c`, `gui/src/*`, `tools/nura/gui-netrec-ctl.sh`, `gui/scripts/netrec-ctl.sh`, `gui/tests/**` |
+| P0-2 | GUI Wi-Fi connect never wrote `ONLINE` → watchdog `reboot -f` killed SSH | connect worker calls `mark_online`; watchdog treats online as `ONLINE` file **or** (`ip_any_assigned && ssh_listening`) | `tools/nura/netrec-wifi.sh`, `tools/nura/netrec-watchdog.sh`, `tools/nura/tests/**` |
+| P0-3 | `flash-partition.sh` "abort" used `rc_bad` (did not stop); FAIL still exit 0; `NETREC_DEV_*` overrides could alias partitions | abort branch uses `rc_die` (which no longer appends the exit code to the ERROR text); FAIL makes the script exit non-zero; conflicting/overlapping device overrides are rejected | `tools/remote/flash-partition.sh`, `tools/remote/remote-common.sh`, `tools/remote/selftest.sh` |
+
+### P1
+
+| # | Issue | Fix | Main files |
+|---|---|---|---|
+| P1-4 | `msg()` wrote to stdout and polluted `$(find_or_fetch ...)` capture | build/download messages go to stderr | `tools/build-nura-recovery.sh` |
+| P1-5 | deleted `tools/nura/netrec-gui` was a hard dependency but not in preflight | preflight checks the GUI binary with an actionable message; `NETREC_GUI_BIN` override | `tools/build-nura-recovery.sh` |
+| P1-6 | no pubkey → `authorized_keys` not created but listed as required | always create `authorized_keys` (0600, may be empty); warn text matches per-boot code + optional pubkey | `tools/build-nura-recovery.sh` |
+| P1-7 | `GIT_DIRTY=$(... \| wc -l \|\| echo "?")` gave `"0\n?"` under `pipefail` when git is missing | explicit if/else numeric fallback for `GIT_REV`/`GIT_DIRTY`; no git still builds | `tools/build-nura-recovery.sh` |
+| P1-8 | `FLASH_CANCEL` did not update `st->flash` | cancel updates state (idle/cancelled), clears error, refreshes UI | `gui/src/backend_shell.c`, `gui/tests/**` |
+| P1-9 | streaming remote write ended with `; sync`, hiding dd failure | command chain propagates dd failure (`&& sync && flush`) | `tools/remote/remote-common.sh` |
+| P1-10 | `flash-recovery.sh` only accepted BSD dd `N bytes transferred`; Android toybox prints `N bytes (…) copied` | both formats accepted (plus records fallback); md5 remains the primary verdict | `tools/flash-recovery.sh` |
+| P1-11 | rollback read-back compared only `DEV_BACKUP_SIZE`, not partition size | backup size/md5 must equal the target partition before write-back; read-back compared to partition size | `tools/remote/flash-partition.sh` |
+| P1-12 | `netrec_cmd_capture` ignored child exit code; overflow SIGKILL returned success | returns real exit status / explicit timeout-overflow errors; callers display failures | `gui/src/backend_util.c`, `gui/src/backend_shell.c` |
+| P1-13 | GUI main thread ran ctl calls synchronously (up to ~18 s freeze) | ctl calls made non-blocking/polled with bounded timeouts | `gui/src/backend_shell.c`, `gui/src/*` |
+| P1-14 | "Reboot to Recovery" read `MISC_PART` while config defines `MISC_PART_DEV`; no by-name misc | resolves `DEV_MISC` → `MISC_PART_DEV` → `MISC_PART` → scan fallback; validates BCB write/read-back | `tools/nura/gui-netrec-ctl.sh`, `gui/scripts/netrec-ctl.sh`, tests |
+| P1-15 | bad saved Wi-Fi profile never fell back, permanently breaking boot networking | saved-profile failure falls back to built-in `wpa_supplicant.conf`; failures logged, no loop | `tools/nura/netrec-net.sh`, `tools/nura/tests/**` |
+| P1-16 | touch-probe failure leaked fd and logged "running without touch" | failure path closes fd, sets `ts_fd=-1`, accurate warning | `gui/src/platform/platform_fbdev.c` |
+| P1-17 | docs/examples used `--dry-run` but `flash-partition.sh` rejected it | script accepts explicit `--dry-run` (default is dry-run; `--dry-run` + `--execute` = usage error, exit 2); docs updated | `tools/remote/flash-partition.sh`, `docs/recovery-workflow.md`, `README*.md` |
+| P1-18 | README/AUDIT described `verify-recovery.sh` as dry-run + `--execute` | corrected: `verify-recovery.sh` is read-only with no `--execute`; `flash-recovery.sh` / `recover-orig.sh` / `flash-partition.sh` are dry-run by default and write only with `--execute` | `README.md`, `README.zh-CN.md`, `AUDIT.md`, `docs/recovery-workflow.md`, `docs/flash-rollback.md` |
+| P1-19 | AUDIT claimed 2 commits / 143 files | updated to the current real counts (3 commits / 145 files before the review-fix commit) + live verification commands; counts grow with review-fix commits | `AUDIT.md` |
+| P1-20 | host tool list omitted `xz` | `xz` added and the full `need_cmd` set + optional `curl`/`git`/`openssl`/`ssh-keygen`/`7z` documented | `README.md`, `README.zh-CN.md`, `AUDIT.md`, `docs/nura-recovery.md`, source `README.md` |
+
+### P2
+
+| # | Issue | Fix | Main files |
+|---|---|---|---|
+| P2-1 | `inject-netrec.py --pad` always failed verification; `--no-verify` was dead | `--pad`: verification requires image == partition size and an all-zero tail; `--verify` accepts zero-padded images; `--no-verify` really skips verification (report records `verify.skipped`); docs updated | `tools/inject-netrec.py`, `docs/build-pipeline.md` |
+| P2-2 | `test-ssh.sh` counted SKIP as PASS | `SKIP` tracked separately (not PASS); exit code determined only by FAIL; docs updated | `tools/nura/tests/test-ssh.sh`, `docs/ssh-auth.md` |
+| P2-3 | `gui/README.md` aarch64 size stale (1.79 MB) | updated to ~2.0 MB (1,989,280 B; verify with `ls -l`) | `gui/README.md` |
+| P2-4 | Wi-Fi `\|` line protocol unescaped | documented as a known limitation (protocol unchanged); README + wifi-gui docs | `README.md`, `README.zh-CN.md`, `docs/wifi-gui.md`, `gui/README.md` |
+| P2-5 | `NETREC_TIMEOUT` inconsistent (conf 240 / common 150 / docs 150) | unified to **240** (conf, common default, watchdog comment/log, build report) and docs updated | `tools/nura/etc/netrec/netrec.conf`, `tools/nura/netrec-common.sh`, `tools/nura/netrec-watchdog.sh`, `tools/build-nura-recovery.sh`, README/docs |
+| P2-6 | `--src` did not move `WORK`/`CACHE` | `WORK`/`CACHE` derived after argument parsing | `tools/build-nura-recovery.sh` |
+| P2-7 | bashism `${NETREC_SSH_PORTS// / or }` in a POSIX-claimed script | replaced with POSIX shell | `tools/nura/netrec-net.sh` |
+| P2-8 | self-copy `memcpy(dst, src, n)` when SSID empty | self-copy guarded | `gui/src/backend_shell.c` |
+| P2-9 | capture buffer overflow SIGKILLed children and returned success | explicit overflow error returned to callers | `gui/src/backend_util.c` |
+| P2-10 | `selftest-host.sh` `sh -n` list incomplete; no build-time syntax gate | selftest syntax list completed; build-time `sh -n` gate added | `tools/remote/selftest.sh`, `tools/build-nura-recovery.sh` |
+
+Not changed by design: the Wi-Fi line protocol itself (documented limitation), and the
+external behaviour of the `--execute`-guarded flashing flows.
+
+---
+
+## 11. License
 
 - Original code and documents in this repository: **MIT License**, see [LICENSE](LICENSE).
 - `gui/src/font/*.c` are font data generated by scripts from **Noto Sans CJK**

@@ -10,7 +10,7 @@
 
 | 交付物 | 路径 | 说明 |
 |---|---|---|
-| 只读校验 | [`tools/verify-recovery.sh`](../tools/verify-recovery.sh) | 镜像结构（≤64MiB / `ANDROID!` / 头字段 / 截断检测）+ 设备分区 md5 回读与备份比对 + boot 分区比对；输出 PASS/FAIL |
+| 只读校验 | [`tools/verify-recovery.sh`](../tools/verify-recovery.sh) | **纯只读、无 `--execute`**；镜像结构（≤64MiB / `ANDROID!` / 头字段 / 截断检测）+ 设备分区 md5 回读与备份比对 + boot 分区比对；输出 PASS/FAIL |
 | 刷写 | [`tools/flash-recovery.sh`](../tools/flash-recovery.sh) | **默认 dry-run**；`--execute` 才写；`--rehearse` 做完整 staging 演练但不 dd |
 | 回滚 | [`tools/recover-orig.sh`](../tools/recover-orig.sh) | **默认 dry-run**；`--execute` 用原始备份覆盖 recovery；`--use-cache` 用设备已 staged 的回滚源 |
 | 本手册 | `docs/flash-rollback.md` | checklist / 风险 / 失败处置 / 实测证据 |
@@ -207,6 +207,8 @@ root 对 /cache 可写（[ -w /cache ] 检查通过）
 - 临时/staging 大文件放在 `artifacts/stage/`（不要用 `/tmp`：本机每次 bash 调用 `/tmp` 是独立 tmpfs）。
 
 ### 4.1 `verify-recovery.sh`（只读）
+
+> **只读工具**：没有 `--execute`，也没有 `--dry-run` 开关；只执行只读检查（host 镜像结构校验 + 设备侧 md5 回读），不会向任何分区写入。真正的写入只发生在 `flash-recovery.sh` / `recover-orig.sh` 显式 `--execute` 时（两者默认 dry-run）。
 
 ```bash
 ./tools/verify-recovery.sh                 # 校验 artifacts/netrec.img + 设备状态

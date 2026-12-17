@@ -8,6 +8,8 @@
 > - 对比基线：`artifacts/nura-boot1..4/` 四次真机启动日志
 >
 > **结论：当前 artifact 不能直接刷。** P0×3（其中 1 条会让 PID 1 在 watchdog 之前直接 panic/黑屏）；P1×9 会在 P0 修好后继续静默降级；P2×9 为诊断/健壮性问题。全部证据可用 §7 的命令在 host 复现。
+>
+> **R25 注（2026-12-17）**：本文是 R15 时点的历史审计记录；文中出现的 `timeout_s=150` / `NETREC_TIMEOUT=150` 是当时的旧值/配置漂移现象，R23/R25 已将 `NETREC_TIMEOUT` 统一为 **240**（conf、common 默认、watchdog、构建报告与文档）。
 
 ---
 

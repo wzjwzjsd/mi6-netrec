@@ -27,6 +27,8 @@
 
 所有输出都是纯文本行，`|` 分隔；数值均为十进制。状态文件是 key=value 行。
 
+> **协议已知限制（R25 记录）**：行协议按 `|` 分隔且**不做转义/引用**——SSID 若含 `|`，字段会错位（含制表符还会破坏 `wpa_cli scan_results` 解析），这类 SSID 当前不支持，详见 §8.7。状态文件仍是 key=value。
+
 ### 2.1 `netrec-ctl.sh wifi-scan`
 
 扫描期间/结束后把结果写到 stdout（每个 AP 一行，信号强→弱）：
@@ -299,6 +301,8 @@ fixture：
 
 ## 6. 构建集成（需要 lead / build owner 补 1 处）
 
+> **R25 更新（2026-12-17）**：R20 公开导出时 `tools/build-nura-recovery.sh` 已经包含 `netrec-wifi.sh` 的预检、安装与静态 gate；以下 R17 记录保留作历史说明。
+
 R17 **未改** `tools/build-nura-recovery.sh`（写作用域限制）。镜像要让 GUI 的
 wifi-* 生效，需要把新库安装进 `/etc/netrec/`，最小改动 2 行：
 
@@ -395,8 +399,8 @@ recovery 启动连不上，ssh 进 recovery 后删 `/cache/nura-wifi.conf` 再�
 6. **wifi-connect 会 flush 当前 IP**（重新 DHCP）：若主机正通过同一 wifi ssh
    到 recovery，连接动作会短暂断连（换 AP 时必然断）；建议 Wi-Fi 切换用触屏
    或接受 ssh 重连。连接失败不会自动回旧 AP（旧 network 已 disable/remove）。
-7. **SSID 含 `|`** 会破坏行协议（协议无转义）；含 tab 会破坏 wpa_cli scan_results
-   解析。这类 SSID 未支持（现实极少）。
+7. **SSID 含 `|`** 会破坏行协议（`|` 分隔、协议无转义，字段会错位）；含 tab 会破坏 wpa_cli scan_results
+   解析。这类 SSID 未支持（现实极少）。`wifi-connect` 的 SSID 参数虽经 shell 引用，但 `wifi-scan`/`wifi-status` 的输出行无法表达 `|`。
 8. **测试口 20s 关联超时**：错误密码表现为 `assoc-timeout`，GUI 可提示
    “密码错误或信号弱”让用户重试。
 9. **构建未集成前**：`wifi-backend-missing`（§6），需 build script 添加安装行。

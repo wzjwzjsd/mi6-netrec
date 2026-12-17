@@ -19,7 +19,7 @@
 | 10 | rmtfs 分区发现 | ✅ rmtfs `-P` 直接读 `/dev/disk/by-partlabel`（storage.c 源码确认，不依赖 udev）；/init 按尺寸建 fsg/fsc/modemst1/modemst2 软链 |
 | 11 | sshd 免密 | ✅ authorized_keys = 主机 `~/.ssh/id_ed25519.pub`（ed25519）；root passwd 存在、shell /bin/sh 有效 |
 | 12 | wpa 配置 | ✅ 开放 SSID MyRouter-2.4G/5G，静态 192.168.2.240/24 |
-| 13 | 安全网 | ✅ 150s 无 wlan0+IP+sshd → 清 misc(sda9) 前 4KB → reboot -f；成功联网后也清 BCB |
+| 13 | 安全网 | ✅ 240s（`NETREC_TIMEOUT=240`）无 wlan0+IP+sshd → 清 misc(sda9) 前 4KB → reboot -f；成功联网后也清 BCB |
 | 14 | 日志回收 | ✅ /cache(sda16) ext4 落 nura-netrec.log + nura-dmesg.log（失败自动回 Android 后可 root 读取） |
 | 16 | 触屏 GUI（R14 合入） | ✅ `/usr/bin/netrec-gui` 静态 aarch64 + `netrec-gui.sh`（fbcon 解绑、fb0/触摸等待）+ `netrec-ctl.sh` 桥均在 image 内；static gates 校验通过 |
 | 15 | 显示 console | ✅ CONFIG_FRAMEBUFFER_CONSOLE=y、DRM_FBDEV_EMULATION=y；但 **DRM_MSM=m**，console=tty1 要等 /init 加载 msm 模块后才有画面 |
@@ -45,7 +45,7 @@
 1. 手机在 Android、Wi-Fi 正常、adb `192.168.2.100:5555` 在线；
 2. `bash tools/flash-recovery.sh --image artifacts/nura/netrec-nura.img`（dry-run，确认 14 项 PASS）；
 3. 用户确认后 `--execute --yes`：只写 sda15，写后 md5 回读；
-4. root 写 misc=boot-recovery + sysrq 重启 → 等 150s：
+4. root 写 misc=boot-recovery + sysrq 重启 → 等 240s：
    - 成功：`ssh -i ~/.ssh/id_ed25519 root@192.168.2.240`；
    - 失败：看门狗清 misc 自动回 Android → root 读 `/cache/nura-netrec.log`、`/cache/nura-dmesg.log`；
    - 黑屏不回来：长按电源 10–15s。

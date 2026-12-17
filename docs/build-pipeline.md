@@ -177,14 +177,18 @@ python3 tools/inject-netrec.py \
 | `--append SRC:TARGET` | 把宿主 `SRC` 追加到 ramdisk 里的 `TARGET`（默认自动补一个换行；`--no-ensure-newline` 关闭） |
 | `--compress CODEC` | 输出 ramdisk 压缩格式，默认 `auto`=沿用基础镜像（TWRP 常用 gzip；若基础是 lz4/xz 则保持） |
 | `--partition-size N` | 分区上限，默认 67108864（sagit recovery）；超出直接报错退出 |
-| `--pad` | 零填充输出到分区大小（默认不填充） |
+| `--pad` | 零填充输出到分区大小（默认不填充）；构建校验会额外检查镜像正好填满分区且尾部全零；独立 `--verify` 也接受全零尾部（非零尾字节仍判 FAIL） |
 | `--dry-run` | 完整构建+校验但不写文件 |
+| `--no-verify` | 跳过构建后校验（不推荐）：报告写 `"verify": {"ok": null, "skipped": true, ...}`，输出明确打印 `SKIPPED`；构建/大小上限检查仍执行 |
 | `--report FILE` | 写 JSON 构建报告（尺寸、md5、条目 diff、校验结果） |
 | `--verify IMAGE` | **独立校验模式**（不构建）：解析 header、打印各字段/段偏移/md5、检查 id 自洽、总大小 ≤ 分区、ramdisk 可解包；配合 `--expect-kernel IMG` 校验 kernel 与该镜像逐字节一致，`--require PATH` 要求 ramdisk 含指定文件 |
 
 产物校验（自动，失败即非零退出）：输出镜像可解析、kernel 字节不变、header 各字段
 （page_size/加载地址/cmdline/os_version）保留、id 自洽、ramdisk 压缩格式与基础一致、
-**所有 ramdisk 条目逐条**与预期内容/权限/md5 一致、被删条目确实消失、尺寸 ≤ 分区。
+**所有 ramdisk 条目逐条**与预期内容/权限/md5 一致、被删条目确实消失、尺寸 ≤ 分区；
+默认（非 `--pad`）还要求 `sections_end == len(image)`（无多余尾字节），`--pad` 时则要求
+`len(image) == --partition-size` 且尾部全零（`--verify` 对零填充产物同样通过）。
+`--no-verify` 是唯一的跳过开关（只跳过上述构建后校验，不跳过构建与大小检查）。
 
 ### 2.4 `tools/prepare-payload.py` — 从 stock system.img 一键组装注入 payload
 

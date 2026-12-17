@@ -2,7 +2,7 @@
 
 > 任务 task-18 · 作者 r15c-remote-workflow · 2026-12-13 · 证据簿 [`recon/r15-remote-notes.md`](../recon/r15-remote-notes.md)
 > 定位：**Nura recovery 联网成功后，从主机通过 Wi-Fi/ssh 远程使用它**——传镜像 → 校验 → dd 到分区 → 回读校验 → 失败回滚 → 收日志/截图。
-> 状态：主机侧工具 + 离线自测 **54/54 PASS**（不连手机、不刷机）；真机端到端首次执行清单见 §10（待 recovery 联网后由 lead 执行）。
+> 状态：主机侧工具 + 离线自测 **72/72 PASS**（R24 审阅修复后 72 用例；不连手机、不刷机）；真机端到端首次执行清单见 §10（待 recovery 联网后由 lead 执行）。
 
 ---
 
@@ -53,7 +53,7 @@ cd $HOME/mi6-netrec
 | 设备内存储 | `/cache` = `/dev/sda16` 256 MiB ext4（**两系统共用**，Android 侧也能读到）；`/tmp` tmpfs；userdata（112 GiB）**未挂载** |
 | 设备内路径 | 日志 `/cache/nura-netrec.log`、`/cache/nura-dmesg.log`、`/cache/nura-gui.log`；镜像 `/cache/images/`；审计 `/cache/images/flash-history.log`；状态 `/run/netrec.status`、`/run/netrec.devs` |
 | 主机资产 | 全分区备份 `$HOME/mi6-backup/`（`partitions/*.img` + `manifest_partitions.md5`）；本工具默认读它做回滚源 |
-| 看门狗 | 联网失败（约 150–240 s，当前 `NETREC_TIMEOUT=240`）自动清 misc BCB 并重启回 Android——**这是无 USB 情况下的安全网** |
+| 看门狗 | 联网失败（`NETREC_TIMEOUT=240`，约 4 分钟）自动清 misc BCB 并重启回 Android——**这是无 USB 情况下的安全网** |
 
 ### 1.1 分区表（本工具的白名单依据）
 
@@ -79,14 +79,14 @@ GPT 分区号在主线内核下稳定；**UFS LUN 字母（sda..sdf）不保证*
 | `tools/remote/remote-common.sh` | 公共库：ssh/scp 通道、设备探针、**LUN 无关的分区发现**、安全等级/白名单、主机备份 md5、日志 | 被 source |
 | `tools/remote/rssh.sh` | 一行 ssh 进 recovery（自动 22/2222、免手写 -o）；无参数进交互 shell | 只读（你给什么命令执行什么） |
 | `tools/remote/put-file.sh` | 主机 → `/cache/images`（或 `/tmp` 等白名单目录）传文件 + 校验 + `.md5` 边车 | **真正传输**（`--dry-run` 只打印） |
-| `tools/remote/flash-partition.sh` | recovery 内把镜像 dd 到允许的分区；dry-run/确认/回读/回滚 | **dry-run**（`--execute` 才写） |
+| `tools/remote/flash-partition.sh` | recovery 内把镜像 dd 到允许的分区；dry-run/确认/回读/回滚 | **dry-run**（显式 `--dry-run` 等价；`--execute` 才写；两者互斥） |
 | `tools/remote/collect-logs.sh` | 拉 `/cache/nura-*.log`、dmesg、网络/GUI/分区状态到 `artifacts/remote-logs-<ts>/` | ssh 只读；adb 兜底**必须显式 `--via adb`** |
 | `tools/remote/fb-screenshot.sh` | 抓 `/dev/fb0` 转 PNG（远程看 GUI 画面） | 只读 |
 | `tools/remote/dev-loop.sh` | build → `tools/nura-test.sh` 刷 recovery → 重启 → 等 ssh → 收日志/截图 | **dry-run**（`--execute --yes` 才动） |
-| `tools/remote/selftest.sh` | 离线自测（fake ssh/scp/adb + 假设备，54 用例） | 只读，不碰真机 |
+| `tools/remote/selftest.sh` | 离线自测（fake ssh/scp/adb + 假设备，72 用例） | 只读，不碰真机 |
 | `tools/remote/http-serve.py` | `put-file.sh` 内部用的临时 HTTP 服务（自动端口，stdout 报端口） | 由 put-file 管理 |
 
-> 与既有工具的关系：`tools/flash-recovery.sh`/`tools/recover-orig.sh` 走 **Android 侧**（无线 adb + CVE-2019-2215 临时 root）刷 recovery；`tools/nura-test.sh` 是「构建→刷→进 recovery→等 ssh」的测试循环；本目录的 `flash-partition.sh` 是 **recovery 内 ssh 自写**，覆盖「传 ROM/镜像到任意允许分区」的日常使用。设备侧 GUI 的 `netrec-ctl.sh`（`FLASH_DRYRUN=1` 默认）也能刷/回滚，但**写后不回读校验**；真正刷写建议用主机侧 `flash-partition.sh`，且**不要同时**让 GUI 和主机工具写同一个分区。
+> 与既有工具的关系：`tools/flash-recovery.sh`/`tools/recover-orig.sh` 走 **Android 侧**（无线 adb + CVE-2019-2215 临时 root）刷 recovery，两者都是**默认 dry-run、显式 `--execute` 才写**；`tools/verify-recovery.sh` 是**纯只读**校验工具（无 `--execute`，不写设备）；`tools/nura-test.sh` 是「构建→刷→进 recovery→等 ssh」的测试循环；本目录的 `flash-partition.sh` 是 **recovery 内 ssh 自写**，覆盖「传 ROM/镜像到任意允许分区」的日常使用。设备侧 GUI 的 `netrec-ctl.sh`（`FLASH_DRYRUN=1` 默认）也能刷/回滚，但**写后不回读校验**；真正刷写建议用主机侧 `flash-partition.sh`，且**不要同时**让 GUI 和主机工具写同一个分区。
 
 ---
 
@@ -181,7 +181,7 @@ $SSH 'uname -a; ip -4 addr show wlan0; netstat -lnt'
 
 ### 5.1 安全模型（硬编码，不随参数放宽）
 
-1. **默认 dry-run**：不加 `--execute` 永远不写设备（只做只读探测 + 打印计划）。
+1. **默认 dry-run**：不加 `--execute` 永远不写设备（只做只读探测 + 打印计划）。显式 `--dry-run` 也合法（等价于默认，便于在文档/脚本里写明意图）；`--dry-run` 与 `--execute` 同时给出是用法错误（退出码 2），同样不写设备。
 2. **必须显式 `--partition`**：`recovery`（默认唯一可写）、`boot`/`system`（必须再加 `--allow-critical`）；`misc/persist/modem/cache/userdata` **任何参数都写不了**。
 3. **交互确认**：`--execute` 在终端里要求输入 `FLASH <分区名>`；非交互环境必须 `--yes`（自动化用）。
 4. **写前检查**（按顺序，全部通过才写）：
@@ -210,6 +210,7 @@ cd $HOME/mi6-netrec
 
 # ---- A. recovery（最常用）----
 # A1) 主机镜像 → 设备 → dry-run 看计划（会显示目标设备、镜像 md5、回滚源、回滚命令）
+#     不带 --dry-run 时默认就是 dry-run；显式 --dry-run 等价（与 --execute 互斥）
 ./tools/remote/flash-partition.sh --partition recovery \
     --image artifacts/nura/netrec-nura.img
 # A2) 真正刷写（会先 PUT 到 /cache/images、再 dd、再回读 md5）
@@ -314,7 +315,7 @@ cd $HOME/mi6-netrec
 ```bash
 ./tools/remote/collect-logs.sh --via ssh      # 先试（= --via auto）
 # ssh 不通时：
-# 1) 等看门狗：150–240 s 内没 online 会自动清 misc BCB 并重启回 Android（设备可救，boot 未动）
+# 1) 等看门狗：240 s 内没 online 会自动清 misc BCB 并重启回 Android（设备可救，boot 未动）
 # 2) Android 回来后再读 /cache（recovery 日志持久化在 cache 分区）：
 ./tools/remote/collect-logs.sh --via adb
 #    需要：手机在 Android、无线 adb 192.168.2.100:5555 在线、/data/local/tmp/exploit1 在位。
@@ -463,8 +464,9 @@ cd $HOME/mi6-netrec
 ### 11.2 离线自测
 
 ```bash
-./tools/remote/selftest.sh       # 54 个用例：参数/dry-run/分区发现(含 LUN 字母漂移)/
-                                 # 三条传输通道/写法检查/回读/回滚/日志/截图/dev-loop dry-run
+./tools/remote/selftest.sh       # 72 个用例：参数/dry-run/分区发现(含 LUN 字母漂移)/
+                                 # 三条传输通道/写法检查/回读/回滚/日志/截图/dev-loop dry-run；
+                                 # R24 新增 --dry-run 互斥、回滚源截断校验、流式 dd 失败传播、dd 输出 fixture、覆盖冲突等
 # 产物：artifacts/remote-selftest/{selftest.log,dev/,fixtures/}
 ```
 

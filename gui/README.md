@@ -16,6 +16,8 @@ Material 错误对话框（原因+重试）、断开/刷新/返回。设备后�
 `netrec-ctl.sh wifi-*` 协议异步轮询（不阻塞 UI）；mock 后端提供 6 个确定性场景。
 规格见 `docs/gui-design.md` §2.2，截图在 `artifacts/gui-screenshots-v3/`。
 
+R22（2026-12-17 审阅修复）统一 flash-status 协议键名、把 ctl 调用改为异步轮询、修 `FLASH_CANCEL`/重启到 Recovery/触摸 fd 等问题（详见 README §10 / `docs/gui-design.md`）；R22 新增测试用例后的实际项数以 `./build.sh` 输出为准。
+
 ```
 gui/
 ├── build.sh              # host / aarch64 / shots / run / chroot 探测
@@ -64,7 +66,7 @@ cd gui
 ./build.sh shots             # 生成截图到 ../artifacts/gui-screenshots-v3/*.png
 ./build.sh test              # launcher 触摸检测测试（37 项，假 /sys /proc /dev）
 ./build.sh probe             # UI 点击链路冒烟测试（mock+dummy，30 项断言）
-./build.sh shell-probe       # backend_shell Wi-Fi 协议/异步轮询测试（22 项断言）
+./build.sh shell-probe       # backend_shell Wi-Fi/flash 协议与异步轮询测试（R18 时 22 项断言；R22 审阅修复新增用例后以实际输出为准）
 ```
 
 交互：鼠标=手指；键盘 `←/→` 翻页、`Enter` 主操作、`1`–`5` 直达页面、`Esc` 返回/退出。
@@ -73,7 +75,7 @@ cd gui
 ## 构建 aarch64 静态二进制
 
 ```sh
-./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，1.79 MB）
+./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，约 2.0 MB / 1,989,280 B）
 qemu-aarch64-static bin/netrec-gui-aarch64 --version
 qemu-aarch64-static bin/netrec-gui-aarch64 --backend mock --shot /tmp/shots
 ```
@@ -140,6 +142,9 @@ wifi-connect <ssid> <security> [psk]   后台；$RUN/wifi.state: connecting/conn
 wifi-disconnect  wifi-disconnect|ok
 ```
 
+> 已知限制：Wi-Fi 行协议用 `|` 分隔且不做转义，SSID 含 `|` 会导致字段错位（含 tab 会破坏
+> `wpa_cli` 解析），这类 SSID 当前不支持；详见 `docs/wifi-gui.md` §2/§8.7。
+
 安全默认：**FLASH_DRYRUN=1**、**ROLLBACK_EXECUTE=0**，GUI 刷写页会显示当前是
 「试运行（不写设备）」还是「真实写入」。先真机验证 Wi-Fi/SSH/ADB、核对镜像与分区后
 再把 `/etc/netrec/netrec.conf` 的 `FLASH_DRYRUN` 改为 0（建议真实刷写时改用 R5 的
@@ -169,4 +174,4 @@ make -j8 TARGET=host && ./build.sh shots
 字体只包含 UI 实际用到的 **277** 个非 ASCII 字符（3 个正文字号 + 2 个标题字号）+ ASCII，
 外加键盘字体 `ui_font_kb_28`（ASCII + 把 Material 图标重映射到 LVGL `LV_SYMBOL_*`
 码点，保证系统键盘的退格/回车/箭头/对勾不是豆腐块）。字体 C 源约 5.1 MB；
-aarch64 静态二进制约 1.9 MB。
+aarch64 静态二进制约 2.0 MB（R18 后实测 1,989,280 B；R22 重建后以 `ls -l bin/netrec-gui-aarch64` 为准）。
