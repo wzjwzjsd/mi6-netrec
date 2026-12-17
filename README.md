@@ -303,7 +303,7 @@ implemented in the private source repo by R22 (GUI/ctl), R23 (runtime/build) and
 source-sync commit; documentation and tool fixes are in the three `docs:` commits (R25).
 
 > Commit references: R25 docs/README commits = the three `docs:` commits after `0176249`
-> (`9472dfd`, `0d2feb4`, `08747f6`); source-sync / review-fix commit = **`<pending-sync-sha>`**
+> (`9472dfd`, `0d2feb4`, `08747f6`); source-sync / review-fix commit = **`7db0159`**
 > (source repo R22–R25 fixes = `90cf654`; the final commit only records this SHA so it stays
 > reachable in history). File lists below identify every touched path; file counts in
 > [AUDIT.md](AUDIT.md) are current for this commit (`185` files / `8` commits).

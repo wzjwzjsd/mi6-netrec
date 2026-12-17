@@ -262,7 +262,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 
 针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成并在源仓库提交为 `90cf654`，随后随源码同步提交带入本公开仓库；文档与工具修复在三个 `docs:` 提交中（R25）。
 
-> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）；源码同步 / 审阅修复提交 = **`<pending-sync-sha>`**（源仓库 R22–R25 修复 = `90cf654`；最后一个 commit 仅回填该 SHA 以保证引用可达）。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值（`185` 文件 / `8` commits；最后一个 commit 仅回填源码同步 SHA）。
+> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）；源码同步 / 审阅修复提交 = **`7db0159`**（源仓库 R22–R25 修复 = `90cf654`；最后一个 commit 仅回填该 SHA 以保证引用可达）。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值（`185` 文件 / `8` commits；最后一个 commit 仅回填源码同步 SHA）。
 
 ### P0
 

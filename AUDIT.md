@@ -5,7 +5,7 @@
 > （R19：SSH 每次启动随机 6 位登录码 + 并行会话 + `ssh-parallel.sh`）；第三个 commit
 > `0176249` = 双语 README（英文默认 + 中文译文）与 `DESCRIPTION.txt`。
 > **2026-12-17 审阅修复**（R22–R25）追加：三个 `docs:` 提交 `9472dfd`、`0d2feb4`、`08747f6`
-> （不增删文件）+ 源码同步提交 **`@SYNC_SHA@`**（源仓库修复基线 `90cf654`；新增 40 个
+> （不增删文件）+ 源码同步提交 **`7db0159`**（源仓库修复基线 `90cf654`；新增 40 个
 > 测试/fixture 文件、修改 38 个代码/脚本文件）→ 共 **8 个 commit / 185 个文件**（7 个内容/文档提交 + 1 个仅回填源码同步 commit SHA 的跟进提交）。
 > 逐条修复清单见 [README §10](README.md#10-2026-12-17-review-fixes)。
 > 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 三次 commit（无旧历史）；
@@ -18,7 +18,7 @@ Sanitized public snapshot of the Mi 6 network-recovery project, delivered as thr
 (R18 initial `2849c68`, R19 increment `2318c55` with the per-boot 6-digit SSH login code +
 parallel sessions, and `0176249` adding the bilingual README + `DESCRIPTION.txt`), followed by
 the 2026-12-17 review-fix work: three `docs:` commits (`9472dfd`, `0d2feb4`, `08747f6`) and the
-source-sync commit **`@SYNC_SHA@`**, which brings in the R22–R25 code/test fixes committed in the
+source-sync commit **`7db0159`**, which brings in the R22–R25 code/test fixes committed in the
 private source repo as `90cf654` (38 modified code/script files + 40 new tests/fixtures; README,
 docs and this file aligned), plus one tiny follow-up commit that records the sync commit's SHA.
 Current state: **8 commits / 185 files**; commit and file counts in
@@ -61,7 +61,7 @@ translation.
 | R25 docs 主提交 `9472dfd` | 2026-12-17 审阅文档修复（verify-recovery 只读、AUDIT 计数、`xz`、240 s、已知限制、§10 修复记录） | +0 → 145 |
 | R23 docs 同步 `0d2feb4` | R23 运行时事实（无固定密码、宿主测试计数、构建选项、`NETREC_TIMEOUT=240`） | +0 → 145 |
 | R22 docs 同步 `08747f6` | R22 GUI 事实（测试计数、2.02 MB 二进制、flash 协议统一、字体 286 字符） | +0 → 145 |
-| 源码同步 `@SYNC_SHA@` | 源仓库 `90cf654` 的 R22–R25 代码/测试/fixture（38 改 + 40 新）+ README/docs/AUDIT 计数与 49/49 对齐 | +40 → 185 |
+| 源码同步 `7db0159` | 源仓库 `90cf654` 的 R22–R25 代码/测试/fixture（38 改 + 40 新）+ README/docs/AUDIT 计数与 49/49 对齐 | +40 → 185 |
 | hash 回填（第 8 个 commit，HEAD） | 仅把源码同步 commit 的短 SHA 填入 README §10 / AUDIT §9（因 amend 会改变 commit SHA，故单独回填以保持引用真实可达）；不增删文件 | +0 → 185 |
 
 R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`、`tools/nura/netrec-net.sh`、
@@ -159,8 +159,8 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 ## 4. 最终规模与文件类型
 
 - 文件数：**185**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2 + R22–R25 同步新增 40；三个 docs 提交不增删文件；截至 2026-12-17 本次同步）
-- commit 数：**8**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`@SYNC_SHA@` + 1 个 hash 回填跟进提交）
-- 体积：**工作树约 @SIZE_WT@**（`du -sh --exclude=.git .`；含 `.git` 约 @SIZE_GIT@；其中 `gui/src/font/*.c` 生成的字体 C 数组约 6.0 MB / 6,005,730 B，R22 字体扩容后已提交）
+- commit 数：**8**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`7db0159` + 1 个 hash 回填跟进提交）
+- 体积：**工作树约 8.3 MB**（`du -sh --exclude=.git .`；`.git` 目录约 5.3 MB，含 `.git` 合计约 13.6 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 6.0 MB / 6,005,730 B，R22 字体扩容后已提交）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。新增的 40 个文件中带执行位的是 shell 脚本/fixture（文本），无二进制。
 
@@ -220,10 +220,10 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 git log --oneline | wc -l          # 8
 git log --format='%h %an <%ae> %s' # 8 行，作者均为 mi6-netrec <noreply@example.com>
 git ls-files | wc -l               # 185
-du -sh --exclude=.git .            # 工作树约 @SIZE_WT@
-du -sh .git                        # 约 @SIZE_GIT@
+du -sh --exclude=.git .            # 工作树约 8.3M
+du -sh .git                        # 约 5.3M
 git show --stat --oneline HEAD~1   # 源码同步提交：46 个修改 + 40 个新增 = 86 个文件
-git show --stat --oneline HEAD     # hash 回填提交：仅 README/AUDIT 占位符（2–3 个文件）
+git show --stat --oneline HEAD     # hash 回填提交：仅 README.md/README.zh-CN.md/AUDIT.md 占位符（3 个文件）
 
 # 1) 无二进制/镜像/备份/日志/压缩包
 find . -type f -not -path './.git/*' -exec file --brief --mime {} \; | grep -v '^text/' | wc -l   # 0
@@ -302,7 +302,7 @@ fix and touched files) in [README.md §10](README.md#10-2026-12-17-review-fixes)
 (R22 GUI/ctl, R23 runtime/build, R24 remote/flash, R25 docs/tools) were committed as
 `90cf654`; the public repository carries the documentation/README fixes in three `docs:`
 commits (`9472dfd`, `0d2feb4`, `08747f6`) and the code/script/test sync in the source-sync
-commit **`@SYNC_SHA@`** (38 code files modified, 40 new tests/fixtures; 185 files / 8 commits
+commit **`7db0159`** (38 code files modified, 40 new tests/fixtures; 185 files / 8 commits
 total; the last commit only records this SHA so it stays reachable). After syncing, §4 and §7
 were re-run and updated.
 
@@ -310,5 +310,5 @@ were re-run and updated.
 与 [README.zh-CN.md §10](README.zh-CN.md#10-2026-12-17-审阅修复记录)：覆盖 `netrec-review.md`
 的 3 个 P0、17 个 P1、10 个 P2（修复内容 + 改动文件）。源仓库修复提交为 `90cf654`；
 公开仓库的文档/README 修复在三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`），
-代码/脚本/测试同步与 49/49 计数对齐在源码同步提交 **`@SYNC_SHA@`**（其后一个仅回填该 SHA 的跟进提交为 HEAD）。
+代码/脚本/测试同步与 49/49 计数对齐在源码同步提交 **`7db0159`**（其后一个仅回填该 SHA 的跟进提交为 HEAD）。
 当前规模：**8 个 commit / 185 个文件**；§7 命令已实跑通过。
