@@ -46,7 +46,7 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | 项 | 状态 |
 |---|---|
 | recovery 镜像构建 | ✅ `tools/build-nura-recovery.sh` 可复现（固定 mtime + `gzip -9n`，连续两次构建 md5 一致） |
-| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB、主机单测（`tools/nura/selftest-host.sh` 46/46） |
+| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB；主机套件：`test-wifi.sh` 22/22、`test-ssh.sh` 17（SKIP 单列）、`test-runtime.sh` 15/15、`test-build-script.sh` 6/6、`build-nura-recovery.sh --selftest` 12/12；`selftest-host.sh` 在当前 firmware-free 镜像上为 44/46——2 个失败是已知 stale 断言（misc 路径、镜像内 `mba.mbn`），记录在审阅笔记中 |
 | 真机启动 | ✅ Nura recovery 在 recovery 槽真实启动；fbcon 自动解绑、触屏（Synaptics S3330）可用 |
 | 网络 | ✅ Wi-Fi 连接成功（开放网络示例配置）、静态 IP 在线、默认路由/DNS 正常 |
 | SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件（真机验证） |
@@ -57,8 +57,9 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | GUI 刷写页真机联调 | 🟡 部分页面为 host mock/截图验证，真机端到端待继续 |
 
 > 说明：R19 的 6 位码是**临时便利凭据**（仅局域网、空间 1e6、无速率限制、每次启动即换）；
-> 公钥仍是强通道。镜像构建时写死的兜底密码（示例脚本里为 `changeme`）在 R19 启动时
-> 会被随机码 hash 覆盖。设计细节与主机侧登录用法见 [docs/ssh-auth.md](docs/ssh-auth.md)。
+> 公钥仍是强通道。R23 起构建期**不再写任何固定兜底密码**（`/etc/shadow` 直接写 `root:*`），
+> 启动时由 `netrec-ssh.sh` 写入当次随机码的 hash；不提供 `--pubkey` 时仅能靠当次 6 位码登录。
+> 设计细节与主机侧登录用法见 [docs/ssh-auth.md](docs/ssh-auth.md)。
 
 ## 4. 构建前置（全部自备，仓库不附带任何第三方二进制/镜像）
 
@@ -76,7 +77,7 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | **（推荐）设备原始备份** | stock `recovery.img` / `boot.img` 用于刷前基线校验与回滚；stock `modem.img` 用于 split 固件审计（可选 `--modem-img`）与运行时固件 staging |
 
 宿主工具：构建预检必需 `python3`、`tar`、`gzip`、`cpio`、`find`、`sort`、`xz`、
-`kmod`（`depmod`）、`qemu-aarch64-static`；输入未缓存需自动下载时用 `curl`；`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选；另假定标准 coreutils（`md5sum`/`sha256sum`/`stat`/`awk`/`sed`）。**不需要 root、不需要 pmbootstrap、不需要联网以外的特权**。
+`kmod`（`depmod`）、`qemu-aarch64-static`；输入未缓存需自动下载时用 `curl`；`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选；构建期不再需要计算密码 hash（R23：`/etc/shadow` 写 `root:*`）；另假定标准 coreutils（`md5sum`/`sha256sum`/`stat`/`awk`/`sed`）。**不需要 root、不需要 pmbootstrap、不需要联网以外的特权**。
 
 用法（纯主机，不碰手机）：
 
@@ -84,10 +85,17 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 ./tools/build-nura-recovery.sh --src ~/mi6-src          # 默认 $SRC=$HOME/mi6-src
 # 常用选项：
 #   --out DIR            输出目录（默认 artifacts/nura/）
-#   --pubkey FILE        写入镜像 authorized_keys 的 SSH 公钥
+#   --work DIR           工作目录（默认 <src>/r13/build；解析 --src 后再派生）
+#   --cache DIR          缓存目录（默认 <src>/r13/cache；解析 --src 后再派生）
+#   --pubkey FILE        写入镜像 authorized_keys 的 SSH 公钥（可选）
 #   --modem-img FILE     额外跑 stock modem split 固件审计
 #   --rebuild-rootfs     丢弃缓存重装 Alpine 用户态
 #   --no-reproducible    关闭逐字节可复现
+#   --selftest           只跑构建脚本 host 自检（不构建镜像）
+# 环境变量：
+#   NETREC_GUI_BIN=FILE  指定 aarch64 netrec-gui 二进制（默认 tools/nura/netrec-gui；
+#                        干净公开 clone 不含二进制，可先 gui/build.sh aarch64 再拷入，
+#                        或直接指向构建产物）
 ```
 
 输出 `artifacts/nura/netrec-nura.img` 与 `.md5/.sha256/.info.txt/.build.json/...`；
@@ -137,11 +145,14 @@ VERIFY_PROFILE=nura ./tools/verify-recovery.sh --skip-device --image artifacts/n
 cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 3) 主机侧单元测试（不连手机）
-./tools/nura/selftest-host.sh                 # 需要已构建镜像
-./tools/nura/tests/test-wifi.sh               # Wi-Fi 后端/ctl 协议
-./tools/remote/selftest.sh                    # 远程刷写工具离线自测（fake 设备）
-./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（SKIP 不计 PASS）
-./tools/remote/test-ssh-parallel.sh           # R19 并行会话工具单测
+./tools/nura/selftest-host.sh                 # 需要已构建镜像（当前 firmware-free 镜像 44/46，2 项 stale 断言）
+./tools/nura/tests/test-wifi.sh               # Wi-Fi 后端/ctl 协议（22 用例）
+./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（17 用例；SKIP 不计 PASS）
+./tools/nura/tests/test-runtime.sh            # R23：ONLINE/看门狗/profile 回退/构建脚本辅助（15 用例）
+./tools/nura/tests/test-build-script.sh       # R23：冷缓存 fixture 构建、预检、git 安全元数据（6 用例）
+./tools/build-nura-recovery.sh --selftest     # R23：构建脚本 host 自检（12 项，不构建镜像）
+./tools/remote/selftest.sh                    # 远程刷写工具离线自测（fake 设备，72 用例）
+./tools/remote/test-ssh-parallel.sh           # R19 并行会话工具单测（13 用例）
 ```
 
 ## 6. 刷写与回滚（高风险，先读文档再动手）
@@ -233,8 +244,9 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 - CVE-2019-2215 等公开漏洞信息仅用于自有设备现场调试与合规安全研究；仓库不提供
   exploit 二进制、不鼓励用于未授权设备。
 - 镜像/工具在「stock 固件 + 特定分区布局」下验证，换 ROM、换内核或换机型不保证可用。
-- 开放网络/固定兜底密码等配置仅适合可信局域网；请按自己的网络环境修改
-  `tools/nura/etc/netrec/*.conf` 并在构建时提供自己的公钥。
+- 开放网络等配置仅适合可信局域网；请按自己的网络环境修改
+  `tools/nura/etc/netrec/*.conf` 并在构建时提供自己的公钥（不提供公钥时只能靠当次
+  6 位码访问）。
 - 早期 panic 无自动恢复通道（需人工长按电源回 Android）；GUI 部分页面仍以 host
   mock 验证为主；Wi-Fi 大流量稳定性有已知社区报告，首次使用建议小文件。
 - R19 的 6 位登录码强度有限（1e6、dropbear 无速率限制），仅限可信局域网使用；
@@ -247,7 +259,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 
 针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成，并随审阅修复提交同步到本公开仓库；文档与工具修复在本次 README/docs 提交中（R25）。
 
-> commit 指代：docs/README 提交见 `git log` 最新 `docs:` 提交；源码同步 / 审阅修复提交 = **`<由 lead 填写>`**。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值。
+> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的两个 `docs:` 提交；源码同步 / 审阅修复提交 = **`<由 lead 填写>`**。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值。
 
 ### P0
 
@@ -262,8 +274,8 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 | # | 问题 | 修复 | 主要文件 |
 |---|---|---|---|
 | P1-4 | `msg()` 写 stdout，污染 `$(find_or_fetch ...)` 捕获 | 构建/下载消息改走 stderr | `tools/build-nura-recovery.sh` |
-| P1-5 | 被公开导出删除的 `tools/nura/netrec-gui` 是硬依赖但不在预检 | 预检 GUI 二进制并给出可操作提示；支持 `NETREC_GUI_BIN` 覆盖 | `tools/build-nura-recovery.sh` |
-| P1-6 | 无公钥时不创建 `authorized_keys`，却被列为必需文件 | 始终创建 `authorized_keys`（0600，可为空）；warn 文案改为「每次启动 6 位码 + 可选公钥」 | `tools/build-nura-recovery.sh` |
+| P1-5 | 被公开导出删除的 `tools/nura/netrec-gui` 是硬依赖但不在预检 | 预检 GUI 二进制并给出可操作提示（`gui/build.sh aarch64` 后拷入，或设 `NETREC_GUI_BIN`）；支持 `NETREC_GUI_BIN` 覆盖 | `tools/build-nura-recovery.sh` |
+| P1-6 | 无公钥时不创建 `authorized_keys`，却被列为必需文件 | 始终创建 `authorized_keys`（0600，可为空）；warn 文案改为「每次启动 6 位码 + 可选公钥」；构建期固定密码一并移除（`/etc/shadow` 为 `root:*`，启动时写随机码 hash） | `tools/build-nura-recovery.sh`、`tools/nura/netrec-ssh.sh` |
 | P1-7 | `GIT_DIRTY=$(... \| wc -l \|\| echo "?")` 在 `pipefail` 下得到 `"0\n?"`（无 git 时必现） | `GIT_REV`/`GIT_DIRTY` 改为显式 if/else 数值兜底；无 git 也可构建 | `tools/build-nura-recovery.sh` |
 | P1-8 | `FLASH_CANCEL` 不更新 `st->flash` | 取消后更新状态（idle/cancelled）、清错误并刷新 UI | `gui/src/backend_shell.c`、`gui/tests/**` |
 | P1-9 | 流式写远端命令以 `; sync` 结尾，dd 失败仍退出 0 | 命令链传播 dd 失败（`&& sync && flush`） | `tools/remote/remote-common.sh` |
@@ -288,11 +300,11 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 | P2-3 | `gui/README.md` aarch64 体积 1.79 MB 过期 | 更新为约 2.0 MB（1,989,280 B；以 `ls -l` 为准） | `gui/README.md` |
 | P2-4 | Wi-Fi `\|` 行协议不转义 | 记录为已知限制（协议不改）；README 与 wifi-gui 文档 | `README.md`、`README.zh-CN.md`、`docs/wifi-gui.md`、`gui/README.md` |
 | P2-5 | `NETREC_TIMEOUT` 三处不一致（conf 240 / common 150 / 文档 150） | 统一为 **240**（conf、common 默认、watchdog 注释/日志、build report）并更新文档 | `tools/nura/etc/netrec/netrec.conf`、`tools/nura/netrec-common.sh`、`tools/nura/netrec-watchdog.sh`、`tools/build-nura-recovery.sh`、README/docs |
-| P2-6 | `--src` 不改变 `WORK`/`CACHE` | 参数解析后再派生 `WORK`/`CACHE` | `tools/build-nura-recovery.sh` |
+| P2-6 | `--src` 不改变 `WORK`/`CACHE` | 参数解析后再派生 `WORK`/`CACHE`（显式 `--work`/`--cache`/`$WORK`/`$CACHE` 优先）；新增 `--selftest` 仅跑 host 自检；`--help` 只打印头部注释 | `tools/build-nura-recovery.sh` |
 | P2-7 | POSIX 声明脚本里用了 bashism `${NETREC_SSH_PORTS// / or }` | 改 POSIX shell 写法 | `tools/nura/netrec-net.sh` |
 | P2-8 | SSID 为空时 `memcpy(dst, src, n)` 自我拷贝 | 加自我拷贝保护 | `gui/src/backend_shell.c` |
 | P2-9 | capture 缓冲满 SIGKILL 子进程后仍按成功返回 | 向调用方返回明确的溢出错误 | `gui/src/backend_util.c` |
-| P2-10 | `selftest-host.sh` 的 `sh -n` 清单不全；构建期无语法闸门 | 补齐 selftest 语法清单；构建期加 `sh -n` 闸门 | `tools/remote/selftest.sh`、`tools/build-nura-recovery.sh` |
+| P2-10 | `selftest-host.sh` 的 `sh -n` 清单不全；构建期无语法闸门 | 补齐 selftest 语法清单；构建期加 `sh -n` 闸门；新增 host 套件 `test-runtime.sh`（15）与 `test-build-script.sh`（6）覆盖 R23 修复 | `tools/remote/selftest.sh`、`tools/build-nura-recovery.sh`、`tools/nura/tests/test-runtime.sh`、`tools/nura/tests/test-build-script.sh` |
 
 刻意不改：Wi-Fi 行协议本身（仅作为已知限制记录）、`--execute` 守卫下的刷写行为语义。
 

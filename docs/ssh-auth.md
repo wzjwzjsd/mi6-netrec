@@ -22,6 +22,10 @@
 `openssl passwd -6 -salt nura13 changeme` —— 所有刷过这个镜像的设备、所有启动都是同一个
 root 密码 `changeme`。R19 把密码改成“每次启动随机、只在本次启动有效”，避免镜像泄漏一个长期口令。
 
+**R23 更新（2026-12-17）**：构建期**不再写任何固定密码**——`/etc/shadow` 的 root 行直接写 `root:*`，
+启动时由 `netrec-ssh.sh` 写入当次随机 6 位码的 `$6$` hash；`authorized_keys` 允许为空（`--pubkey` 可选），
+无公钥时仅能靠当次 6 位码登录。
+
 ## 2. 镜像内实现
 
 ### 2.1 启动顺序

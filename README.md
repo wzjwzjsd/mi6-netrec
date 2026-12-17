@@ -58,7 +58,7 @@ misc BCB and returns to Android.
 | Item | Status |
 |---|---|
 | recovery image build | ✅ `tools/build-nura-recovery.sh` reproducible (fixed mtime + `gzip -9n`; two consecutive builds give the same md5) |
-| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom, host unit tests (`tools/nura/selftest-host.sh` 46/46) |
+| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom; host suites: `test-wifi.sh` 22/22, `test-ssh.sh` 17 (SKIP-aware), `test-runtime.sh` 15/15, `test-build-script.sh` 6/6, `build-nura-recovery.sh --selftest` 12/12; `selftest-host.sh` reports 44/46 on the current firmware-free image — the 2 failures are known stale assertions (misc path; in-ramdisk `mba.mbn`), recorded in the review notes |
 | real-device boot | ✅ Nura recovery really boots from the recovery slot; fbcon auto-unbound, touch (Synaptics S3330) works |
 | network | ✅ Wi-Fi association succeeds (example open-network config), static IP online, default route/DNS work |
 | SSH | ✅ dropbear on 22/2222, passwordless root public-key login; logs, screenshots and file transfers work remotely (verified on device) |
@@ -70,8 +70,9 @@ misc BCB and returns to Android.
 
 > Note: the R19 6-digit code is a **temporary convenience credential** (LAN only, 1e6
 > space, no rate limit, rotates every boot); the public key remains the strong channel.
-> The fallback password hard-coded at image build time (`changeme` in the example scripts)
-> is overwritten by the random code hash when R19 boots. Design details and host-side
+> Since R23 the build writes **no fixed fallback password** (`/etc/shadow` gets `root:*`),
+> and `netrec-ssh.sh` writes the random code's hash at boot; a build without `--pubkey`
+> is still usable via the per-boot code only. Design details and host-side
 > login usage: [docs/ssh-auth.md](docs/ssh-auth.md).
 
 ## 4. Build prerequisites (all user-supplied; the repository ships no third-party binaries/images)
@@ -92,9 +93,10 @@ misc BCB and returns to Android.
 Host tools: required by the build's preflight — `python3`, `tar`, `gzip`, `cpio`, `find`,
 `sort`, `xz`, `kmod` (`depmod`), `qemu-aarch64-static`; `curl` is used automatically only
 when build inputs are not cached and must be downloaded; `git` (version/dirty metadata in
-the build report — optional, the build also works without it), `openssl` (root password
-hash fallback), `ssh-keygen` (key fingerprint) and `7z` (only with `--modem-img`) are
-optional. Standard coreutils (`md5sum`, `sha256sum`, `stat`, `awk`, `sed`) are assumed.
+the build report — optional, the build also works without it), `ssh-keygen` (key
+fingerprint) and `7z` (only with `--modem-img`) are optional. There is no build-time
+password hash to compute (R23: `/etc/shadow` is written as `root:*`). Standard coreutils
+(`md5sum`, `sha256sum`, `stat`, `awk`, `sed`) are assumed.
 **No root, no pmbootstrap, no privileges beyond network access are needed.**
 
 Usage (pure host, no phone involved):
@@ -103,10 +105,17 @@ Usage (pure host, no phone involved):
 ./tools/build-nura-recovery.sh --src ~/mi6-src          # default $SRC=$HOME/mi6-src
 # common options:
 #   --out DIR            output directory (default artifacts/nura/)
-#   --pubkey FILE        SSH public key written to authorized_keys in the image
+#   --work DIR           work dir (default <src>/r13/build; derived after --src)
+#   --cache DIR          cache dir (default <src>/r13/cache; derived after --src)
+#   --pubkey FILE        SSH public key written to authorized_keys in the image (optional)
 #   --modem-img FILE     additionally run the stock modem split-firmware audit
 #   --rebuild-rootfs     drop the cache and reinstall the Alpine user space
 #   --no-reproducible    disable byte-for-byte reproducibility
+#   --selftest           run build-script host self-checks only (no image build)
+# environment:
+#   NETREC_GUI_BIN=FILE  use this aarch64 netrec-gui binary (default tools/nura/netrec-gui;
+#                        a clean public clone has no binary, so build it via gui/build.sh
+#                        aarch64 and copy it there, or point NETREC_GUI_BIN at it)
 ```
 
 The build outputs `artifacts/nura/netrec-nura.img` plus `.md5/.sha256/.info.txt/.build.json/...`;
@@ -161,10 +170,13 @@ cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 3) host-side unit tests (no phone attached)
 ./tools/nura/selftest-host.sh                 # needs a built image
-./tools/nura/tests/test-wifi.sh               # Wi-Fi backend/ctl protocol
-./tools/remote/selftest.sh                    # remote flashing tools offline self-test (fake device)
+./tools/nura/tests/test-wifi.sh               # Wi-Fi backend/ctl protocol (22 cases)
 ./tools/nura/tests/test-ssh.sh                # R19 6-digit code/sshd/shadow/status unit tests (SKIP ≠ PASS)
-./tools/remote/test-ssh-parallel.sh           # R19 parallel-session tool unit tests
+./tools/nura/tests/test-runtime.sh            # R23: ONLINE/watchdog/profile fallback/build-script helpers (15 cases)
+./tools/nura/tests/test-build-script.sh       # R23: cold-cache fixture build, preflight, git-safe metadata (6 cases)
+./tools/build-nura-recovery.sh --selftest     # R23: build-script host self-checks only (12 checks, no build)
+./tools/remote/selftest.sh                    # remote flashing tools offline self-test (fake device, 72 cases)
+./tools/remote/test-ssh-parallel.sh           # R19 parallel-session tool unit tests (13 cases)
 ```
 
 ## 6. Flashing and rollback (high risk — read the docs before acting)
@@ -264,9 +276,9 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   exploit binary and does not encourage use against unauthorized devices.
 - The image/tools are verified under the "stock firmware + specific partition layout"
   combination; switching ROM, kernel or device model is not guaranteed to work.
-- Configurations such as the open network and the fixed fallback password are only
-  suitable for a trusted LAN; adapt `tools/nura/etc/netrec/*.conf` to your own network and
-  provide your own public key at build time.
+- Configurations such as the open network are only suitable for a trusted LAN; adapt
+  `tools/nura/etc/netrec/*.conf` to your own network and provide your own public key at
+  build time (without a public key, access relies on the per-boot 6-digit code).
 - Early panics have no automatic recovery channel (a manual long-press of the power
   button is needed to return to Android); some GUI screens are still verified mainly with
   host mocks; Wi-Fi stability under heavy traffic has known community reports, so start
@@ -286,9 +298,10 @@ implemented in the private source repo by R22 (GUI/ctl), R23 (runtime/build) and
 (remote/flash) and are synced into this public repo by the review-fix commit; documentation
 and tool fixes are in this README/docs commit (R25).
 
-> Commit references: docs/README commit = `git log` (latest `docs:` commit); source-sync /
-> review-fix commit = **`<to be filled by lead>`**. File lists below identify every touched
-> path; file counts in [AUDIT.md](AUDIT.md) are updated for the current state.
+> Commit references: R25 docs/README commits = the two `docs:` commits after `0176249` in
+> `git log`; source-sync / review-fix commit = **`<to be filled by lead>`**. File lists below
+> identify every touched path; file counts in [AUDIT.md](AUDIT.md) are updated for the
+> current state.
 
 ### P0
 
@@ -303,8 +316,8 @@ and tool fixes are in this README/docs commit (R25).
 | # | Issue | Fix | Main files |
 |---|---|---|---|
 | P1-4 | `msg()` wrote to stdout and polluted `$(find_or_fetch ...)` capture | build/download messages go to stderr | `tools/build-nura-recovery.sh` |
-| P1-5 | deleted `tools/nura/netrec-gui` was a hard dependency but not in preflight | preflight checks the GUI binary with an actionable message; `NETREC_GUI_BIN` override | `tools/build-nura-recovery.sh` |
-| P1-6 | no pubkey → `authorized_keys` not created but listed as required | always create `authorized_keys` (0600, may be empty); warn text matches per-boot code + optional pubkey | `tools/build-nura-recovery.sh` |
+| P1-5 | deleted `tools/nura/netrec-gui` was a hard dependency but not in preflight | preflight checks the GUI binary with an actionable message (build via `gui/build.sh aarch64` or set `NETREC_GUI_BIN`); `NETREC_GUI_BIN` override | `tools/build-nura-recovery.sh` |
+| P1-6 | no pubkey → `authorized_keys` not created but listed as required | always create `authorized_keys` (0600, may be empty); warn text matches per-boot code + optional pubkey; fixed build-time password removed (`/etc/shadow` = `root:*`; random code hash written at boot) | `tools/build-nura-recovery.sh`, `tools/nura/netrec-ssh.sh` |
 | P1-7 | `GIT_DIRTY=$(... \| wc -l \|\| echo "?")` gave `"0\n?"` under `pipefail` when git is missing | explicit if/else numeric fallback for `GIT_REV`/`GIT_DIRTY`; no git still builds | `tools/build-nura-recovery.sh` |
 | P1-8 | `FLASH_CANCEL` did not update `st->flash` | cancel updates state (idle/cancelled), clears error, refreshes UI | `gui/src/backend_shell.c`, `gui/tests/**` |
 | P1-9 | streaming remote write ended with `; sync`, hiding dd failure | command chain propagates dd failure (`&& sync && flush`) | `tools/remote/remote-common.sh` |
@@ -329,11 +342,11 @@ and tool fixes are in this README/docs commit (R25).
 | P2-3 | `gui/README.md` aarch64 size stale (1.79 MB) | updated to ~2.0 MB (1,989,280 B; verify with `ls -l`) | `gui/README.md` |
 | P2-4 | Wi-Fi `\|` line protocol unescaped | documented as a known limitation (protocol unchanged); README + wifi-gui docs | `README.md`, `README.zh-CN.md`, `docs/wifi-gui.md`, `gui/README.md` |
 | P2-5 | `NETREC_TIMEOUT` inconsistent (conf 240 / common 150 / docs 150) | unified to **240** (conf, common default, watchdog comment/log, build report) and docs updated | `tools/nura/etc/netrec/netrec.conf`, `tools/nura/netrec-common.sh`, `tools/nura/netrec-watchdog.sh`, `tools/build-nura-recovery.sh`, README/docs |
-| P2-6 | `--src` did not move `WORK`/`CACHE` | `WORK`/`CACHE` derived after argument parsing | `tools/build-nura-recovery.sh` |
+| P2-6 | `--src` did not move `WORK`/`CACHE` | `WORK`/`CACHE` derived after argument parsing (`--work`/`--cache`/`$WORK`/`$CACHE` still take precedence); `--selftest` added for host-only build-script checks; usage/`--help` now prints the header only | `tools/build-nura-recovery.sh` |
 | P2-7 | bashism `${NETREC_SSH_PORTS// / or }` in a POSIX-claimed script | replaced with POSIX shell | `tools/nura/netrec-net.sh` |
 | P2-8 | self-copy `memcpy(dst, src, n)` when SSID empty | self-copy guarded | `gui/src/backend_shell.c` |
 | P2-9 | capture buffer overflow SIGKILLed children and returned success | explicit overflow error returned to callers | `gui/src/backend_util.c` |
-| P2-10 | `selftest-host.sh` `sh -n` list incomplete; no build-time syntax gate | selftest syntax list completed; build-time `sh -n` gate added | `tools/remote/selftest.sh`, `tools/build-nura-recovery.sh` |
+| P2-10 | `selftest-host.sh` `sh -n` list incomplete; no build-time syntax gate | selftest syntax list completed; build-time `sh -n` gate added; new host suites `test-runtime.sh` (15) and `test-build-script.sh` (6) cover the R23 runtime/build fixes | `tools/remote/selftest.sh`, `tools/build-nura-recovery.sh`, `tools/nura/tests/test-runtime.sh`, `tools/nura/tests/test-build-script.sh` |
 
 Not changed by design: the Wi-Fi line protocol itself (documented limitation), and the
 external behaviour of the `--execute`-guarded flashing flows.

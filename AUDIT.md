@@ -103,7 +103,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 | 主机名 | `arch`（主机名 + `arch:8000`） | 通用 `HOST` / 示例 IP |
 | SSH 公钥指纹 | `SHA256:ZMKh…` | 删除（不保留指纹） |
 | SSH 私钥/公钥文件 | `~/.ssh/id_ed25519_*` | 通用 `~/.ssh/id_ed25519(.pub)` 路径引用；无密钥文件内容 |
-| recovery 兜底密码 | `net…`（构建写死） | `changeme`（文档/脚本默认值统一替换，提示构建时自设） |
+| recovery 兜底密码 | `net…`（构建写死） | `changeme`（文档/脚本默认值统一替换，提示构建时自设）；R23 起构建期不再写固定密码（`/etc/shadow` 为 `root:*`，启动时写随机码 hash） |
 | GUI 测试用示例 PSK | `12345678` | `changeme` |
 | 示例 6 位登录码 | `123456`（文档/测试示例） | `314159`（明确的示例值；R19 实际码每次启动随机生成） |
 | R13 旧固定 shadow hash | `$6$nura13$qX26…`（旧默认口令的 hash） | 删除/替换为占位，不发布任何口令 hash |
@@ -113,8 +113,8 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 
 ## 4. 最终规模与文件类型
 
-- 文件数：**145**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2；截至 2026-12-17 审阅修复提交前）
-- commit 数：**3**（`git log --oneline | wc -l`；R20 initial + R19 增量 + 双语 README）；审阅修复提交后递增，以实际 `git log` 为准
+- 文件数：**145**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2；截至 2026-12-17 审阅修复前；R25 docs 提交不增删文件，源码同步后随新增测试 fixture 增加）
+- commit 数：**3**（审阅修复前；R20 initial + R19 增量 + 双语 README）→ **5**（R25 两个 docs 提交后，文件数仍 145）；lead 的源码同步提交后递增，以实际 `git log` 为准
 - 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 10.5 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。
@@ -127,7 +127,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
    `qcom-diag-0_git20250324-r1.apk`、`apk.static`；Alpine v3.24 main/community 包；
    宿主必需（脚本预检）：`python3`、`tar`、`gzip`、`cpio`、`find`、`sort`、`xz`、`kmod`（`depmod`）、
    `qemu-aarch64-static`；输入未缓存时用 `curl` 自动下载；`git`（构建报告的版本/dirty 元数据，缺失也可构建）、
-   `openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选。
+   `ssh-keygen`（公钥指纹）、`7z`（仅 `--modem-img`）为可选；构建期不再计算固定密码 hash（R23：`/etc/shadow` 写 `root:*`）。
    不可复现时自行从上游下载——本仓库不附带任何 APK/内核/固件/镜像。
 2. **推荐设备备份**：stock `recovery.img`/`boot.img`（刷前基线校验、回滚）与
    `modem.img`（split 固件审计、运行时固件 staging）需从用户自己的设备导出。
@@ -164,7 +164,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 
 ```sh
 # 0) commit 数、作者、文件清单（含 2026-12-17 审阅修复后请以实际为准）
-git log --oneline | wc -l          # R20 + 双语 README 后为 3；审阅修复提交后为 4（或更多）
+git log --oneline | wc -l          # R20 + 双语 README 后为 3；R25 docs 提交后为 5；源码同步后更多
 git log --format='%h %an <%ae> %s' # 作者均为 mi6-netrec <noreply@example.com>
 git ls-files | wc -l               # R20 + 双语 README 为 145；审阅修复若新增测试/fixture 会增加
 du -sh --exclude=.git .            # 工作树 ~7.7M（含 .git 约 10.5M）

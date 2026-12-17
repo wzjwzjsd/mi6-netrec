@@ -18,7 +18,7 @@
 | **启动后提供** | Wi-Fi（wpa_supplicant + ath10k_snoc，开放 SSID `MyRouter-2.4G`/`5G`）→ 静态 IP `192.168.2.240/24` → dropbear sshd（root，端口 22 与 2222，免密公钥 `~/.ssh/id_ed25519`）→ 日志落 `/cache/nura-netrec.log` + `/cache/nura-dmesg.log` |
 | **modem 固件结论** | ✅ **内核 6.0 的 `q6v5_mss` 原生支持 split 固件**：运行时把 stock modem 分区里的 `modem.mdt`(8,412 B) 软链为 `modem.mbn`，内核会自动请求 `modem.b02..b28` 段文件。**56.4 MB 单文件 `modem.mbn` 不需要进镜像**（既不用 pil-squasher，也不用 unbind/rebind） |
 | **安全网** | 240 s 内没有 wlan0+IP+sshd（`NETREC_TIMEOUT=240`）→ 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android） |
-| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 46/46 ✅、重建 **md5 可复现** ✅ |
+| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 44/46（2 项既有 stale 断言，R23 注）✅、重建 **md5 可复现** ✅ |
 | **构建** | `mi6-netrec/tools/build-nura-recovery.sh`（输入 r12-src 缓存；热缓存 ~25 s，冷启动 ~2 min 需网络装 Alpine 包） |
 | **真机首测** | 见 §5 检查单（刷入命令由 lead 用现有 `tools/flash-recovery.sh`） |
 
@@ -212,7 +212,7 @@ ping -c2 192.168.2.240
 ssh -i ~/.ssh/id_ed25519 -p 22 root@192.168.2.240 'netrec-ctl status'
 # 或端口 2222；传文件：scp -i ~/.ssh/id_ed25519 <file> root@192.168.2.240:/cache/
 ```
-（dropbear 也允许密码登录 root / `changeme` 作为公钥丢失时兜底；`authorized_keys` 内嵌构建时通过 `--pubkey` 指定的公钥。）
+（dropbear 允许密码登录 root；R23 起构建期不再写任何固定兜底密码——`/etc/shadow` 为 `root:*`，每次启动由 `netrec-ssh.sh` 写入随机 6 位码的 hash，公钥丢失时可用当次码兜底；`authorized_keys` 由构建时 `--pubkey` 指定（可空）。）
 
 ### 5.4 失败回滚（boot 从未改动，Android 始终可启动）
 
@@ -264,10 +264,10 @@ cd $HOME/mi6-netrec
   | `pmrepo/apk/fast/firmware-xiaomi-sagit-1-r2.apk` | `8da71db03265d63b368e8fee71f7604c` |
   | `pmrepo/apk/v2606/pd-mapper-1.1-r0.apk` | `936b6660e654b6d113560514fc456111` |
   | `pmrepo/apk/v2606/qcom-diag-0_git20250324-r1.apk` | `b1f60e0980e9e5406cb7df25489fadf0` |
-- 依赖主机工具：`python3`、`tar`/`gzip`/`cpio`、`find`/`sort`、`xz`、`depmod`（kmod）、`qemu-aarch64-static`；可选 `curl`（仅当输入未缓存、需要自动下载时）、`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`7z`（仅 `--modem-img`）、`openssl`（root 密码 hash 兜底）、`ssh-keygen`（公钥指纹）；**不需要 root、不需要 pmbootstrap、不碰手机**。
+- 依赖主机工具：`python3`、`tar`/`gzip`/`cpio`、`find`/`sort`、`xz`、`depmod`（kmod）、`qemu-aarch64-static`；可选 `curl`（仅当输入未缓存、需要自动下载时）、`git`（构建报告的版本/dirty 元数据，缺失也可构建）、`7z`（仅 `--modem-img`）、`ssh-keygen`（公钥指纹）；构建期不再计算固定密码 hash（R23：`/etc/shadow` 写 `root:*`）；**不需要 root、不需要 pmbootstrap、不碰手机**。
 - 首次构建：`apk.static`(aarch64 under qemu) 从阿里云 Alpine v3.24 装 31 个包并缓存成 `r12-src/r13/cache/rootfs-base-alpine324-aarch64.tar.gz`；之后热缓存 ~25 s。
 - 可复现性：`--reproducible` cpio + 固定 mtime + `gzip -9n` → 连续两次构建 md5 相同（已实测）。
-- 常用选项：`--pubkey FILE`（替换 authorized_keys）、`--modem-img FILE`（额外跑 stock 固件 split audit 并写报告）、`--rebuild-rootfs`（丢弃缓存重装 Alpine）、`--no-reproducible`。
+- 常用选项：`--pubkey FILE`（可选，替换 authorized_keys）、`--modem-img FILE`（额外跑 stock 固件 split audit 并写报告）、`--rebuild-rootfs`（丢弃缓存重装 Alpine）、`--no-reproducible`、`--selftest`（只跑构建脚本 host 自检，不构建，12 项）；`--work`/`--cache` 默认 `<src>/r13/{build,cache}`（解析 `--src` 后派生）；`NETREC_GUI_BIN=FILE` 可指定 GUI 二进制（默认 `tools/nura/netrec-gui`）。
 - 输出：
   ```
   artifacts/nura/netrec-nura.img            # 交付镜像（19,271,680 B，含触屏 GUI）
@@ -278,8 +278,8 @@ cd $HOME/mi6-netrec
   artifacts/nura/netrec-nura.contents.txt   # ramdisk 文件清单
   artifacts/nura/netrec-nura.ramdisk.cpio.gz
   ```
-- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 46/46 PASS（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容）。
-- 源码文件：`tools/build-nura-recovery.sh`、`tools/nura/{init,netrec-*.sh,netrec-ctl,etc/*,check-rootfs.py,fw-mdt-audit.py,selftest-host.sh}`。
+- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 对当前 firmware-free 镜像 **44/46**（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容）；2 个失败是既有 stale 断言——`find_misc` 返回 `<dev>/sda9` 但断言裸 `sda9`、镜像已 firmware-free 仍要求镜像内 `mba.mbn`——非镜像缺陷，待修 selftest-host。R23 新增：`tools/nura/tests/test-runtime.sh` 15/15、`tools/nura/tests/test-build-script.sh` 6/6、`tools/build-nura-recovery.sh --selftest` 12/12；`test-wifi.sh` 22/22、`test-ssh.sh` 17 用例。
+- 源码文件：`tools/build-nura-recovery.sh`、`tools/nura/{init,netrec-*.sh,netrec-ctl,etc/*,check-rootfs.py,fw-mdt-audit.py,selftest-host.sh}`、`tools/nura/tests/{test-wifi,test-ssh,test-runtime,test-build-script}.sh`。
 
 ---
 

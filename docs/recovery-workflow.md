@@ -47,7 +47,7 @@ cd $HOME/mi6-netrec
 |---|---|
 | recovery IP | `192.168.2.240/24`，网关/DNS `192.168.2.1`（`tools/nura/netrec.conf` 可改） |
 | ssh | dropbear `-R -B -p 22 -p 2222`；root 登录；`authorized_keys` 内嵌 `~/.ssh/id_ed25519.pub` |
-| 密码兜底 | 镜像构建时配置了 root 密码 `changeme`（公钥丢失时人工登录用；`rssh.sh` 走 BatchMode 不弹密码） |
+| 密码兜底 | R23 起构建期不再写固定密码（`/etc/shadow` 为 `root:*`）；每次启动由 `netrec-ssh.sh` 写入随机 6 位码 hash，公钥丢失时用当次码登录（`rssh.sh` 走 BatchMode 不弹密码） |
 | host key | dropbear `-R` 每次启动**重新生成 host key** → 工具默认 `StrictHostKeyChecking=no`；局域网敏感场景可 `SSH_STRICT=1`（accept-new + `~/.ssh/known_hosts_mi6`） |
 | 设备侧工具 | busybox：`md5sum sha256sum wget head od dd sync blockdev df stat cat mv rm`…；**没有 `scp`/`sftp-server`/`curl`**（这是传输通道选择的依据，见 §4） |
 | 设备内存储 | `/cache` = `/dev/sda16` 256 MiB ext4（**两系统共用**，Android 侧也能读到）；`/tmp` tmpfs；userdata（112 GiB）**未挂载** |
@@ -117,7 +117,7 @@ $SSH 'uname -a; ip -4 addr show wlan0; netstat -lnt'
 ```
 
 - 端口 22 不通时试 2222（工具会自动回退）。
-- 公钥丢失/手工登录：`ssh -o PubkeyAuthentication=no root@192.168.2.240`，密码 `changeme`（若镜像保留了该兜底）。
+- 公钥丢失/手工登录：`ssh -o PubkeyAuthentication=no root@192.168.2.240`，密码为当次启动的 6 位码（见 `/cache/nura-ssh-code.txt` 或屏幕/日志；R23 起无固定兜底密码）。
 - 想校验 host key：`SSH_STRICT=1 ./tools/remote/rssh.sh ...`（镜像重建后 host key 会变，需删 `~/.ssh/known_hosts_mi6` 对应行）。
 
 ---
