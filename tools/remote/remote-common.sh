@@ -17,7 +17,8 @@
 #
 # 测试钩子（tools/remote/test/ 用，正常使用不要设）：
 #   REMOTE_SSH_BIN / REMOTE_SCP_BIN  —— 可指向 fake ssh/scp，完全离线自测；
-#   NETREC_DEV_<NAME>                —— 强制指定某分区设备（仍校验尺寸，如
+#   NETREC_DEV_<NAME>                —— 强制指定某分区设备（仍校验尺寸，并校验
+#                                       与其它已知分区的冲突/区间重叠；如
 #                                       NETREC_DEV_RECOVERY=/dev/sdb15）。
 # =============================================================================
 
@@ -109,7 +110,8 @@ rc_step() { printf '\n%s==== %s ====%s\n' "$C_CYA" "$*" "$C_RST"; }
 rc_ok()   { RC_PASS=$((RC_PASS+1)); printf '  %sPASS%s  %s\n' "$C_GRN" "$C_RST" "$*"; }
 rc_warn() { RC_WARN=$((RC_WARN+1)); printf '  %sWARN%s  %s\n' "$C_YEL" "$C_RST" "$*"; }
 rc_bad()  { RC_FAIL=$((RC_FAIL+1)); printf '  %sFAIL%s  %s\n' "$C_RED" "$C_RST" "$*"; }
-rc_die()  { printf '\n%sERROR: %s%s\n' "$C_RED" "$*" "$C_RST" >&2; exit "${2:-2}"; }
+# rc_die <message> [exit_code]：只把 $1 当消息，$2 是退出码（不要把退出码打进 ERROR 行）
+rc_die()  { printf '\n%sERROR: %s%s\n' "$C_RED" "$1" "$C_RST" >&2; exit "${2:-2}"; }
 rc_cmd()  { printf '        %s$ %s%s\n' "$C_CYA" "$*" "$C_RST"; }
 rc_dim()  { printf '%s        %s%s\n' "$C_DIM" "$*" "$C_RST"; }
 
@@ -470,12 +472,15 @@ EOS
 
 # 主机文件流式写设备分区：cat FILE | ssh 'dd of=DEV bs=...'（不经 /cache）。
 # 适合 5 GiB system.img（/cache 只有 256 MiB）。
+# 注意：dd 失败必须让 ssh 返回非零——命令链用 && 串联，绝不能以无条件 `; sync`
+# 结尾（否则设备端 dd 失败会被末尾 sync 的 0 退出码掩盖，拖到回读才暴露）。
 RC_STREAM_RC=1; RC_STREAM_OUT=""
 rc_remote_stream_to_dev() {
     local img="$1" dev="$2" out rc
     local cmd
-    # dd 成功后 sync + blockdev --flushbufs 落盘（与设备驻留路径一致）
-    cmd="dd of=$(rc_sq "$dev") bs=4194304 2>&1 && sync && blockdev --flushbufs $(rc_sq "$dev") >/dev/null 2>&1; sync"
+    # dd 成功后 sync + blockdev --flushbufs 落盘（与设备驻留路径一致）；
+    # 整条链用 && 连接，dd 失败立即短路并返回 dd 的非零退出码。
+    cmd="dd of=$(rc_sq "$dev") bs=4194304 2>&1 && sync && { blockdev --flushbufs $(rc_sq "$dev") >/dev/null 2>&1 || true; } && sync"
     out="$(
         set -o pipefail
         cat -- "$img" | rsh_raw "$cmd" 2>&1
@@ -489,14 +494,14 @@ rc_remote_stream_to_dev() {
 # ---------------------------------------------------------------------------
 # 分区发现（不假设 LUN 字母）
 # ---------------------------------------------------------------------------
-declare -gA RC_PART_SECTORS=() RC_PART_NUM=() RC_PART_DISK=()
+declare -gA RC_PART_SECTORS=() RC_PART_NUM=() RC_PART_DISK=() RC_PART_START=()
 declare -gA RC_PARTLINK=()        # /dev/disk/by-partlabel 等链接 -> sdXN
 declare -gA RC_MOUNTS=()          # /dev/sdXN -> mountpoint
 declare -gA RC_TGT_DEV=() RC_TGT_SECTORS=()
 
 RC_PARTS_PROBED=0
 rc_probe_parts() {
-    local out line a b c
+    local out line a b c d
     out="$(rc_send_script <<'EOS' 2>/dev/null
 #NETREC_RC=parts v1
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
@@ -508,7 +513,7 @@ for p in /sys/class/block/sd*[0-9]*; do
         *) continue ;;
     esac
     [ -b "/dev/$n" ] || continue
-    echo "PART|$n|$(cat "$p/size" 2>/dev/null)"
+    echo "PART|$n|$(cat "$p/size" 2>/dev/null)|$(cat "$p/start" 2>/dev/null)"
 done
 for d in /dev/disk/by-partlabel /dev/block/by-name /dev/block/bootdevice/by-name; do
     [ -d "$d" ] || continue
@@ -522,19 +527,21 @@ awk '$1 ~ /^\/dev\// {print "MOUNT|" $1 "|" $2}' /proc/mounts 2>/dev/null
 echo "PROBE_DONE=1"
 EOS
 )" || return 1
-    RC_PART_SECTORS=(); RC_PART_NUM=(); RC_PART_DISK=()
+    RC_PART_SECTORS=(); RC_PART_NUM=(); RC_PART_DISK=(); RC_PART_START=()
     RC_PARTLINK=(); RC_MOUNTS=(); RC_TGT_DEV=(); RC_TGT_SECTORS=()
     [ -n "$out" ] || return 1
-    while IFS='|' read -r a b c; do
+    while IFS='|' read -r a b c d; do
         a="${a%$'\r'}"
         case "$a" in
             PART)
                 b="${b%$'\r'}"
                 c="${c//[!0-9]/}"
+                d="${d%$'\r'}"; d="${d//[!0-9]/}"
                 [ -n "$b" ] && [ -n "$c" ] || continue
                 RC_PART_SECTORS["$b"]="$c"
                 RC_PART_NUM["$b"]="${b##*[!0-9]}"
                 RC_PART_DISK["$b"]="${b%%[0-9]*}"
+                [ -n "$d" ] && RC_PART_START["$b"]="$d"
                 ;;
             LINK)
                 [ -n "$b" ] && [ -n "$c" ] && RC_PARTLINK["$c"]="$b"
@@ -560,13 +567,47 @@ rc_find_anchor() {
     printf '%s' "$found"
 }
 
+# 设备路径规范化：/dev/sda15 或 by-partlabel/by-name 链接 -> /dev/sda15
+# （仅接受本次探测到的分区，其它路径返回 1）。
+rc_canon_dev() {
+    local p="$1" b t
+    b="${p#/dev/}"
+    if [ -n "${RC_PART_SECTORS[$b]:-}" ]; then printf '/dev/%s' "$b"; return 0; fi
+    t="${RC_PARTLINK[$p]:-}"
+    if [ -n "$t" ]; then
+        b="${t#/dev/}"
+        if [ -n "${RC_PART_SECTORS[$b]:-}" ]; then printf '/dev/%s' "$b"; return 0; fi
+    fi
+    b="${p##*/}"
+    if [ -n "${RC_PART_SECTORS[$b]:-}" ]; then printf '/dev/%s' "$b"; return 0; fi
+    return 1
+}
+
+# rc_ranges_overlap <start1> <sectors1> <start2> <sectors2>：两个区间
+# [start, start+sectors) 是否重叠（调用方保证同盘）。任一侧缺失/为 0 时返回 1。
+rc_ranges_overlap() {
+    local a1="${1//[!0-9]/}" n1="${2//[!0-9]/}" a2="${3//[!0-9]/}" n2="${4//[!0-9]/}"
+    [ -n "$a1" ] && [ -n "$n1" ] && [ -n "$a2" ] && [ -n "$n2" ] || return 1
+    a1=$((10#$a1)); n1=$((10#$n1)); a2=$((10#$a2)); n2=$((10#$n2))
+    [ "$n1" -gt 0 ] && [ "$n2" -gt 0 ] || return 1
+    [ "$a1" -lt $((a2 + n2)) ] && [ "$a2" -lt $((a1 + n1)) ]
+}
+
 declare -gA RC_LUN_DISK=()       # cache_lun / modem_lun -> sda
 RC_DISCOVER_ERR=""
 
 # rc_discover：识别 cache_lun / modem_lun，再推导 recovery/boot/system 等设备。
 # 结果：RC_LUN_DISK[cache_lun]=sda、RC_TGT_DEV[recovery]=/dev/sda15 等。
+# 显式覆盖（NETREC_DEV_<NAME>）在原有尺寸校验之外，还校验与其它已知分区的
+# 设备节点/区间冲突（boot 与 recovery 同为 131072 扇区，绝不能互相顶替）；
+# 冲突/重叠直接 rc_die 拒绝，不进入写入流程。
 rc_discover() {
-    local cache_anchor modem_anchor name meta anchor idx sec disk dev
+    local cache_anchor modem_anchor name meta anchor idx sec disk dev b link raw canon
+    local oname ometa oanchor oidx osec odev ob cdisk cstart extra
+    local -A EXPECT_DEV=()
+    local an bn ad bd ab bb astart bstart asec bsec adisk bdisk
+    local -a tnames=()
+    local i j var
     RC_DISCOVER_ERR=""
     RC_LUN_DISK=(); RC_TGT_DEV=(); RC_TGT_SECTORS=()
     rc_probe_parts || { RC_DISCOVER_ERR="分区探测失败（ssh 不通或设备无 /sys/class/block）"; return 1; }
@@ -597,6 +638,7 @@ rc_discover() {
         if [ -n "${RC_LUN_DISK[$anchor]:-}" ] && [ "$sec" != "0" ]; then
             disk="${RC_LUN_DISK[$anchor]}"
             dev="/dev/$disk$idx"
+            EXPECT_DEV["$name"]="$dev"
             if [ "${RC_PART_SECTORS["$disk$idx"]:-}" = "$sec" ] && [ "$sec" != "0" ]; then
                 RC_TGT_DEV["$name"]="$dev"
                 RC_TGT_SECTORS["$name"]="$sec"
@@ -620,20 +662,101 @@ rc_discover() {
         fi
     done
 
-    # 显式覆盖（排障逃生口，仍校验尺寸）
-    local var
+    # 显式覆盖（排障逃生口）：尺寸校验 + 与其它已知分区的冲突/重叠校验
     for name in $RC_KNOWN_PARTS; do
         var="NETREC_DEV_$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
         [ -n "${!var:-}" ] || continue
-        b="${!var#/dev/}"
-        meta="$(rc_part_meta "$name")" || continue
-        set -- $meta
-        if [ "${RC_PART_SECTORS["$b"]:-}" != "$3" ]; then
-            rc_warn "$var=${!var} 尺寸不符（期望 $3s），忽略覆盖"
+        raw="${!var}"
+        if ! canon="$(rc_canon_dev "$raw")"; then
+            rc_warn "$var=$raw 不是探测到的 /dev/sdXN 分区，忽略覆盖"
             continue
         fi
-        RC_TGT_DEV["$name"]="${!var}"; RC_TGT_SECTORS["$name"]="$3"
-        rc_ok "使用显式覆盖 $name=${!var}（尺寸校验通过）"
+        b="${canon#/dev/}"
+        cdisk="${RC_PART_DISK[$b]:-}"
+        cstart="${RC_PART_START[$b]:-}"
+        meta="$(rc_part_meta "$name")" || continue
+        set -- $meta
+        anchor="$1"; idx="$2"; sec="$3"
+        if [ "${RC_PART_SECTORS[$b]:-}" != "$sec" ]; then
+            rc_warn "$var=$raw 尺寸不符（期望 ${sec}s，实际 ${RC_PART_SECTORS[$b]:-未知}s），忽略覆盖"
+            continue
+        fi
+
+        # 与其它每个已知分区比对：期望设备节点（锚点发现/回退映射）、已映射目标、
+        # 以及锚点未识别时的 (分区号, 尺寸) 身份；再比物理区间是否重叠。
+        for oname in $RC_KNOWN_PARTS; do
+            [ "$oname" = "$name" ] && continue
+            ometa="$(rc_part_meta "$oname")" || continue
+            set -- $ometa
+            oanchor="$1"; oidx="$2"; osec="$3"
+            # (1) 已知分区的期望设备节点 / 期望区间
+            if [ -n "${EXPECT_DEV[$oname]:-}" ]; then
+                odev="${EXPECT_DEV[$oname]}"
+                ob="${odev#/dev/}"
+                if [ "$canon" = "$odev" ]; then
+                    rc_bad "设备覆盖冲突：$var=$raw 与已知分区 $oname 的期望设备 $odev 相同（疑似写错分区）"
+                    rc_die "拒绝：覆盖设备与已知分区 $oname 冲突（未写任何分区）" 1
+                fi
+                if [ -n "$cstart" ] && [ -n "${RC_PART_START[$ob]:-}" ] \
+                   && [ "$cdisk" = "${RC_PART_DISK[$ob]:-}" ] \
+                   && rc_ranges_overlap "$cstart" "$sec" "${RC_PART_START[$ob]}" "${RC_PART_SECTORS[$ob]}"; then
+                    rc_bad "设备覆盖区间冲突：$var=$raw ($b: start=$cstart, ${sec}s) 与已知分区 $oname ($ob: start=${RC_PART_START[$ob]}, ${RC_PART_SECTORS[$ob]}s) 重叠"
+                    rc_die "拒绝：覆盖设备与已知分区 $oname 区间重叠（未写任何分区）" 1
+                fi
+            else
+                # LUN 锚点未识别：退而用 (分区号, 尺寸) 判身份，命中即无法排除写错分区。
+                if [ "${b##*[!0-9]}" = "$oidx" ] && [ "$sec" = "$osec" ]; then
+                    rc_bad "设备覆盖冲突：$var=$raw ($b: 分区号 ${oidx}, ${sec}s) 与已知分区 $oname 的分区号/尺寸相同，且 $oname 的 LUN 锚点未识别，无法排除写错分区"
+                    rc_die "拒绝：覆盖设备可能与已知分区 $oname 冲突（未写任何分区）" 1
+                fi
+            fi
+            # (2) 已映射目标（链接回退 / 先前覆盖）
+            if [ -n "${RC_TGT_DEV[$oname]:-}" ]; then
+                odev="${RC_TGT_DEV[$oname]}"
+                ob="${odev#/dev/}"
+                if [ "$canon" = "$odev" ]; then
+                    rc_bad "设备覆盖冲突：$var=$raw 与已映射分区 $oname（$odev）是同一设备"
+                    rc_die "拒绝：覆盖设备与已映射分区 $oname 冲突（未写任何分区）" 1
+                fi
+                if [ -n "$cstart" ] && [ -n "${RC_PART_START[$ob]:-}" ] \
+                   && [ "$cdisk" = "${RC_PART_DISK[$ob]:-}" ] \
+                   && rc_ranges_overlap "$cstart" "$sec" "${RC_PART_START[$ob]}" "${RC_PART_SECTORS[$ob]}"; then
+                    rc_bad "设备覆盖区间冲突：$var=$raw ($b: start=$cstart, ${sec}s) 与已映射分区 $oname ($ob: start=${RC_PART_START[$ob]}, ${RC_PART_SECTORS[$ob]}s) 重叠"
+                    rc_die "拒绝：覆盖设备与已映射分区 $oname 区间重叠（未写任何分区）" 1
+                fi
+            fi
+        done
+        extra=""
+        [ "$raw" = "$canon" ] || extra="（原值 $raw）"
+        RC_TGT_DEV["$name"]="$canon"; RC_TGT_SECTORS["$name"]="$sec"
+        rc_ok "使用显式覆盖 $name=$canon（尺寸校验通过、无冲突）$extra"
+    done
+
+    # 最终一致性校验：同一设备节点 / 同一 (disk,start,sectors) 绝不映射到多个分区
+    for name in $RC_KNOWN_PARTS; do
+        [ -n "${RC_TGT_DEV[$name]:-}" ] && tnames+=("$name")
+    done
+    for ((i=0; i<${#tnames[@]}; i++)); do
+        an="${tnames[$i]}"; ad="${RC_TGT_DEV[$an]}"; ab="${ad#/dev/}"
+        astart="${RC_PART_START[$ab]:-}"; asec="${RC_PART_SECTORS[$ab]:-}"; adisk="${RC_PART_DISK[$ab]:-}"
+        for ((j=i+1; j<${#tnames[@]}; j++)); do
+            bn="${tnames[$j]}"; bd="${RC_TGT_DEV[$bn]}"; bb="${bd#/dev/}"
+            bstart="${RC_PART_START[$bb]:-}"; bsec="${RC_PART_SECTORS[$bb]:-}"; bdisk="${RC_PART_DISK[$bb]:-}"
+            if [ "$ad" = "$bd" ]; then
+                rc_bad "设备映射冲突：$an 与 $bn 都映射到同一设备 $ad"
+                rc_die "拒绝：同一设备节点映射到多个分区（未写任何分区）" 1
+            fi
+            if [ -n "$astart" ] && [ -n "$bstart" ] && [ "$adisk" = "$bdisk" ]; then
+                if [ "$astart" = "$bstart" ] && [ "$asec" = "$bsec" ]; then
+                    rc_bad "区间映射冲突：$an（$ad）与 $bn（$bd）的 (disk,start,sectors) 相同：($adisk,$astart,$asec)"
+                    rc_die "拒绝：同一物理区间映射到多个分区（未写任何分区）" 1
+                fi
+                if rc_ranges_overlap "$astart" "$asec" "$bstart" "$bsec"; then
+                    rc_bad "区间映射重叠：$an（$ad: start=$astart, ${asec}s）与 $bn（$bd: start=$bstart, ${bsec}s）重叠"
+                    rc_die "拒绝：目标分区物理区间重叠（未写任何分区）" 1
+                fi
+            fi
+        done
     done
 
     [ "${#RC_TGT_DEV[@]}" -gt 0 ] && return 0

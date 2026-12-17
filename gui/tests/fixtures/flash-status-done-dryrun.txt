@@ -1,0 +1,8 @@
+state=done
+percent=100
+written=8388608
+total=8388608
+speed=41943040
+image=test-recovery.img
+dryrun=1
+message=试运行完成（未写入设备）

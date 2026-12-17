@@ -28,10 +28,16 @@ void netrec_strcpy(char *dst, size_t dstsz, const char *src)
         return;
     if (!src)
         src = "";
+    /* Self-copy: keep the string, just make sure it is terminated.  This
+     * avoids memcpy() on identical (overlapping) buffers (R22 P2). */
+    if (dst == src) {
+        dst[dstsz - 1] = '\0';
+        return;
+    }
     size_t n = strlen(src);
     if (n >= dstsz)
         n = dstsz - 1;
-    memcpy(dst, src, n);
+    memmove(dst, src, n);
     dst[n] = '\0';
 }
 
@@ -39,18 +45,18 @@ int netrec_cmd_capture(const char *const argv[], char *out, size_t outsz,
                        int timeout_ms)
 {
     if (!out || outsz == 0)
-        return -1;
+        return NETREC_CMD_ERR;
     out[0] = '\0';
 
     int pipefd[2];
     if (pipe(pipefd) != 0)
-        return -1;
+        return NETREC_CMD_ERR;
 
     pid_t pid = fork();
     if (pid < 0) {
         close(pipefd[0]);
         close(pipefd[1]);
-        return -1;
+        return NETREC_CMD_ERR;
     }
     if (pid == 0) {
         /* child */
@@ -70,6 +76,7 @@ int netrec_cmd_capture(const char *const argv[], char *out, size_t outsz,
     size_t used = 0;
     uint32_t start = netrec_now_ms();
     int timed_out = 0;
+    int overflow = 0;
 
     for (;;) {
         struct pollfd pfd = { .fd = pipefd[0], .events = POLLIN };
@@ -96,25 +103,53 @@ int netrec_cmd_capture(const char *const argv[], char *out, size_t outsz,
         ssize_t n = read(pipefd[0], chunk, sizeof(chunk));
         if (n <= 0)
             break;
-        size_t copy = (size_t)n;
-        if (used + copy + 1 > outsz)
-            copy = outsz - used - 1;
-        if (copy > 0) {
-            memcpy(out + used, chunk, copy);
-            used += copy;
+        if (used + (size_t)n + 1 > outsz) {
+            /* output does not fit: keep the prefix, flag overflow, kill */
+            size_t copy = outsz - used - 1;
+            if (copy > 0) {
+                memcpy(out + used, chunk, copy);
+                used += copy;
+            }
+            overflow = 1;
+            break;
         }
-        if (used + 1 >= outsz)
-            break; /* buffer full: stop reading, kill below */
+        memcpy(out + used, chunk, (size_t)n);
+        used += (size_t)n;
     }
     close(pipefd[0]);
 
-    if (timed_out || used + 1 >= outsz) {
+    if (timed_out || overflow)
         kill(pid, SIGKILL);
-    }
+
+    /* Reap the child; a child that closed stdout early may still be running,
+     * so keep the timeout in force until it exits (R22 P1-12). */
     int status = 0;
-    waitpid(pid, &status, 0);
+    pid_t wr;
+    for (;;) {
+        wr = waitpid(pid, &status, WNOHANG);
+        if (wr == pid || wr < 0)
+            break;
+        if (timeout_ms > 0 && !timed_out &&
+            netrec_now_ms() - start >= (uint32_t)timeout_ms) {
+            timed_out = 1;
+            kill(pid, SIGKILL);
+        }
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 5 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+    }
     out[used] = '\0';
-    return timed_out ? -2 : 0;
+
+    if (timed_out)
+        return NETREC_CMD_TIMEOUT;
+    if (overflow)
+        return NETREC_CMD_OVERFLOW;
+    if (wr < 0)
+        return NETREC_CMD_ERR;
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return NETREC_CMD_ERR;
 }
 
 int netrec_cmd_spawn(const char *const argv[])
@@ -332,6 +367,7 @@ const char *netrec_flash_name(netrec_flash_t f)
     case NETREC_FLASH_RUNNING: return "RUNNING";
     case NETREC_FLASH_DONE:    return "DONE";
     case NETREC_FLASH_ERROR:   return "ERROR";
+    case NETREC_FLASH_CANCELLED: return "CANCELLED";
     default:                   return "IDLE";
     }
 }

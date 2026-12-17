@@ -1,0 +1,9 @@
+flash=running
+flash_percent=50
+flash_written=4194304
+flash_total=8388608
+flash_speed=41943040
+flash_image=test-recovery.img
+flash_dryrun=1
+flash_msg=写入中 dd bs=4M conv=fsync
+flash_eta=7

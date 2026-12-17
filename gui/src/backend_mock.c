@@ -142,6 +142,7 @@ static void mock_fill_base(netrec_state_t *st)
     st->adb_up = 1;
     st->ssh_port = 22;
     st->adb_port = 5555;
+    netrec_strcpy(st->ssh_code, sizeof(st->ssh_code), "314159");
 
     netrec_strcpy(st->cfg_ssid, sizeof(st->cfg_ssid), "MyRouter-2.4G");
     netrec_strcpy(st->cfg_ip, sizeof(st->cfg_ip), "192.168.2.240");
@@ -599,8 +600,10 @@ int backend_mock_action(netrec_backend_t *b, netrec_state_t *st,
         return 0;
     case NETREC_ACT_FLASH_CANCEL:
         if (st->flash == NETREC_FLASH_RUNNING) {
-            st->flash = NETREC_FLASH_ERROR;
-            netrec_strcpy(st->flash_error, sizeof(st->flash_error),
+            st->flash = NETREC_FLASH_CANCELLED;
+            st->flash_error[0] = '\0';
+            st->flash_eta_s = -1;
+            netrec_strcpy(st->flash_msg, sizeof(st->flash_msg),
                           "已中止（mock，目标未改动）");
             p->flash_started_at = 0;
             mock_set_log(st, LOG_FLASH_ERR);

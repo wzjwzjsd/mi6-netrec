@@ -1,0 +1,7 @@
+#!/bin/sh
+# fake reboot for tools/nura/tests/test-runtime.sh: record the call and
+# terminate the watchdog shell (the real watchdog retries reboot -f forever).
+RT=${RT_STATE:?RT_STATE not set}
+printf 'reboot %s\n' "$*" >>"$RT/reboot.log"
+kill -TERM "$PPID" 2>/dev/null || true
+exit 0

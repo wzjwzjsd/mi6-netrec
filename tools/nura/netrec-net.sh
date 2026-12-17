@@ -6,15 +6,21 @@
 #        netrec-net.sh daemons  # only (re)start qrtr/rmtfs/tqftpserv/pd-mapper
 #
 # Called by /init (full) and by /sbin/netrec-ctl (retry).
+#
+# Sourcing as a library (host tests) is supported: the case dispatch at the
+# bottom only runs when the script is executed as netrec-net.sh.
 
+# Host test hook: NETREC_ETC / NETREC_RUN override /etc/netrec and /run.
+_NETREC_ETC_PRE=${NETREC_ETC:-/etc/netrec}
+_NETREC_RUN_PRE=${NETREC_RUN:-/run}
 # shellcheck disable=SC1091
-. /etc/netrec/netrec-common.sh
+. "$_NETREC_ETC_PRE/netrec-common.sh"
 # shellcheck disable=SC1091
-. /etc/netrec/netrec-devs.sh
+. "$_NETREC_ETC_PRE/netrec-devs.sh"
 # shellcheck disable=SC1091
-. /etc/netrec/netrec-fw.sh
+. "$_NETREC_ETC_PRE/netrec-fw.sh"
 # discovery results written by /init
-[ -r /run/netrec.devs ] && . /run/netrec.devs
+[ -r "$_NETREC_RUN_PRE/netrec.devs" ] && . "$_NETREC_RUN_PRE/netrec.devs"
 # R17: Wi-Fi scan/connect backend.  netrec-net.sh only needs the saved-profile
 # helpers (a GUI "wifi-connect" writes /cache/nura-wifi.conf, which the next
 # boot prefers over the built-in open-SSID config).  Optional: an older image
@@ -27,6 +33,12 @@
 [ -r "$NETREC_ETC/netrec-ssh.sh" ] && . "$NETREC_ETC/netrec-ssh.sh"
 
 RPROC=""
+
+# 0 = executed (run the subcommand dispatch at the bottom), 1 = sourced
+_nec_net_sourced=1
+case "${0##*/}" in
+    netrec-net.sh) _nec_net_sourced=0 ;;
+esac
 
 rproc_find() {
     RPROC=""
@@ -119,27 +131,19 @@ wlan_exists() { [ -d "/sys/class/net/$NETREC_IFACE" ]; }
 wpa_connected() {
     iw dev "$NETREC_IFACE" link 2>/dev/null | grep -q '^Connected'
 }
-ssh_listening() {
-    netstat -lnt 2>/dev/null | grep -Eq ':(22|2222)[[:space:]]'
-}
 ip_assigned() {
     ip addr show dev "$NETREC_IFACE" 2>/dev/null | grep -q "inet $NETREC_IP/"
 }
-# any usable IPv4 address (a saved Wi-Fi profile may come up via DHCP, so the
-# online check cannot require the NETREC_IP literal; link-local 169.254.x is
-# not a usable address)
-ip_any_assigned() {
-    ip addr show dev "$NETREC_IFACE" 2>/dev/null | awk '
-        /inet / {
-            split($2, a, "/")
-            if (a[1] !~ /^169\.254\./) found = 1
-        }
-        END { exit !found }'
-}
+# ssh_listening / ip_any_assigned / netrec_is_online live in netrec-common.sh
+# (shared with netrec-watchdog.sh).
 
 # wpa_supplicant config to use: a profile saved by a successful GUI connect
 # (/cache/nura-wifi.conf, may contain a WPA-PSK network) wins over the
-# built-in open-SSID config shipped in /etc/netrec.
+# built-in open-SSID config shipped in /etc/netrec.  The default path follows
+# NETREC_ETC so host tests can point at a fixture tree.
+default_wpa_conf() {
+    printf '%s' "${NETREC_ETC:-/etc/netrec}/wpa_supplicant.conf"
+}
 wpa_profile_path() {
     if type wifi_saved_conf_path >/dev/null 2>&1; then
         _saved=$(wifi_saved_conf_path 2>/dev/null) || _saved=""
@@ -148,7 +152,7 @@ wpa_profile_path() {
             return 0
         fi
     fi
-    printf '%s' /etc/netrec/wpa_supplicant.conf
+    default_wpa_conf
 }
 
 load_base_modules() {
@@ -284,66 +288,139 @@ start_wlan() {
     return 1
 }
 
-start_wifi() {
-    # R17: a Wi-Fi profile saved by the touch GUI (netrec-ctl.sh wifi-connect
-    # -> /cache/nura-wifi.conf, may be a WPA-PSK AP) wins over the built-in
-    # open-SSID config.  With a saved profile the address comes from DHCP first
-    # and the netrec.conf static address is the fallback; the stock open-SSID
-    # path keeps the mandatory static IP unchanged.
-    _wpa_conf=$(wpa_profile_path)
-    _saved_profile=0
-    [ "$_wpa_conf" = "/etc/netrec/wpa_supplicant.conf" ] || _saved_profile=1
-    if [ "$_saved_profile" = "1" ]; then
-        stage 6 "wifi: saved profile $_wpa_conf (DHCP + static fallback)"
-    else
-        stage 6 "associate $NETREC_SSID_PRIMARY / $NETREC_SSID_SECONDARY"
-    fi
-    log "wifi: supplicant config $_wpa_conf (saved=$_saved_profile)"
-    pidof wpa_supplicant >/dev/null 2>&1 || {
-        ip link set "$NETREC_IFACE" up 2>>"$LOG"
-        wpa_supplicant -B -Dnl80211 -i "$NETREC_IFACE" \
-            -c "$_wpa_conf" -P /run/wpa_supplicant.pid \
-            >>"$LOG" 2>&1
-        sleep 2
-    }
+_wifi_stop_supplicant() {
+    killall wpa_supplicant >/dev/null 2>&1 || pkill -x wpa_supplicant >/dev/null 2>&1 || true
+    _wss_w=0
+    while pidof wpa_supplicant >/dev/null 2>&1 && [ "$_wss_w" -lt 5 ]; do
+        sleep 1
+        _wss_w=$((_wss_w + 1))
+    done
+    return 0
+}
+
+_wifi_start_supplicant() { # $1 = wpa_supplicant config
+    ip link set "$NETREC_IFACE" up 2>>"$LOG"
+    "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" -B -Dnl80211 -i "$NETREC_IFACE" \
+        -c "$1" -P "${NETREC_RUN:-/run}/wpa_supplicant.pid" \
+        >>"$LOG" 2>&1
+    sleep 2
+}
+
+_wifi_associate() { # $1 = config path (for logging only)
     if ! wait_for 45 wpa_connected; then
         log "wifi: not associated, one reassociate retry"
-        wpa_cli -p /run/wpa_supplicant -i "$NETREC_IFACE" reassociate >>"$LOG" 2>&1
+        wpa_cli -p "${WPA_CTRL_DIR:-/run/wpa_supplicant}" -i "$NETREC_IFACE" \
+            reassociate >>"$LOG" 2>&1
         wait_for 20 wpa_connected || {
-            log "wifi: FAILED to associate ($_wpa_conf)"
+            log "wifi: FAILED to associate ($1)"
             iw dev "$NETREC_IFACE" scan 2>/dev/null | grep SSID >>"$LOG" 2>&1
             return 1
         }
     fi
     log "wifi: associated: $(iw dev "$NETREC_IFACE" link 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
-    if [ "$_saved_profile" = "1" ]; then
-        stage 6 "wifi: DHCP (saved profile), static $NETREC_IP fallback"
-        if type wifi_apply_dhcp >/dev/null 2>&1 && wifi_apply_dhcp; then
-            _dhcp_ip=$(ip -4 addr show dev "$NETREC_IFACE" 2>/dev/null |
-                awk '/inet /{sub(/\/.*/, "", $2); print $2; exit}')
-            log "wifi: DHCP ok, IP ${_dhcp_ip:-?}"
-            return 0
-        fi
-        log "wifi: DHCP failed, falling back to static $NETREC_IP/$NETREC_PREFIX"
-        if type wifi_apply_static >/dev/null 2>&1 && wifi_apply_static; then
-            log "wifi: static IP $NETREC_IP/$NETREC_PREFIX up for saved profile"
-            return 0
-        fi
-        log "wifi: saved-profile address setup FAILED (DHCP + static)"
-        return 1
-    fi
+    return 0
+}
+
+_wifi_apply_default_ip() {
     stage 6 "configure static IP $NETREC_IP/$NETREC_PREFIX gw $NETREC_GW"
     ip addr flush dev "$NETREC_IFACE" 2>>"$LOG"
     ip addr add "$NETREC_IP/$NETREC_PREFIX" dev "$NETREC_IFACE" 2>>"$LOG"
     ip link set "$NETREC_IFACE" up
     ip route add default via "$NETREC_GW" 2>>"$LOG" || \
         ip route replace default via "$NETREC_GW" 2>>"$LOG"
-    printf 'nameserver %s\n' "$NETREC_DNS" >/etc/resolv.conf
+    printf 'nameserver %s\n' "$NETREC_DNS" >"${NETREC_RESOLV_CONF:-/etc/resolv.conf}"
     if wait_for 5 ip_assigned; then
         log "wifi: IP $NETREC_IP/$NETREC_PREFIX up, gw $NETREC_GW"
         return 0
     fi
     log "wifi: IP assignment failed"
+    return 1
+}
+
+# R23 P1-15: quarantine a saved profile that failed to bring up connectivity so
+# the next boot / supervision retry does not spin on it forever.  The file is
+# renamed to <path>.bad (ignored by wifi_saved_conf_path) and the event is
+# logged; the caller then retries with the built-in open-SSID config.
+_wifi_quarantine_profile() {
+    _wqp=$1
+    _wqp_bad="$_wqp.bad"
+    if mv -f "$_wqp" "$_wqp_bad" 2>/dev/null; then
+        log "wifi: quarantined bad saved profile -> $_wqp_bad"
+        return 0
+    fi
+    log "wifi: WARN cannot rename bad profile $_wqp (fallback continues)"
+    return 1
+}
+
+# Saved GUI profile: WPA/WEP/open network, DHCP first, netrec.conf static IP as
+# fallback.  Returns 0 only when association + addressing both succeeded.
+_wifi_try_saved() { # $1 = saved profile path
+    _wts_conf=$1
+    pidof wpa_supplicant >/dev/null 2>&1 || _wifi_start_supplicant "$_wts_conf"
+    _wifi_associate "$_wts_conf" || return 1
+    stage 6 "wifi: DHCP (saved profile), static $NETREC_IP fallback"
+    if type wifi_apply_dhcp >/dev/null 2>&1 && wifi_apply_dhcp; then
+        _dhcp_ip=$(ip -4 addr show dev "$NETREC_IFACE" 2>/dev/null |
+            awk '/inet /{sub(/\/.*/, "", $2); print $2; exit}')
+        log "wifi: DHCP ok, IP ${_dhcp_ip:-?}"
+        return 0
+    fi
+    log "wifi: DHCP failed, falling back to static $NETREC_IP/$NETREC_PREFIX"
+    if type wifi_apply_static >/dev/null 2>&1 && wifi_apply_static; then
+        log "wifi: static IP $NETREC_IP/$NETREC_PREFIX up for saved profile"
+        return 0
+    fi
+    log "wifi: saved-profile address setup FAILED (DHCP + static)"
+    return 1
+}
+
+# Built-in open-SSID config: mandatory static address (unchanged R13 behaviour).
+_wifi_try_default() { # $1 = default wpa_supplicant.conf
+    _wtd_conf=$1
+    pidof wpa_supplicant >/dev/null 2>&1 || _wifi_start_supplicant "$_wtd_conf"
+    _wifi_associate "$_wtd_conf" || return 1
+    _wifi_apply_default_ip
+}
+
+start_wifi() {
+    # R17: a Wi-Fi profile saved by the touch GUI (netrec-ctl.sh wifi-connect
+    # -> /cache/nura-wifi.conf, may be a WPA-PSK AP) wins over the built-in
+    # open-SSID config.  With a saved profile the address comes from DHCP first
+    # and the netrec.conf static address is the fallback; the stock open-SSID
+    # path keeps the mandatory static IP unchanged.
+    #
+    # R23 P1-15: if the saved profile fails (association or addressing), it is
+    # quarantined (<path>.bad) and the boot falls back to the built-in config
+    # in the same bring-up.  A bad saved profile can therefore never make the
+    # boot-time network permanently unreachable; if both configs fail,
+    # start_wifi returns 1 and the normal watchdog / fallback-to-Android flow
+    # continues.
+    _default_conf=$(default_wpa_conf)
+    _wpa_conf=$(wpa_profile_path)
+    _saved_profile=0
+    [ "$_wpa_conf" = "$_default_conf" ] || _saved_profile=1
+    if [ "$_saved_profile" = "1" ]; then
+        stage 6 "wifi: saved profile $_wpa_conf (DHCP + static fallback)"
+    else
+        stage 6 "associate $NETREC_SSID_PRIMARY / $NETREC_SSID_SECONDARY"
+    fi
+    log "wifi: supplicant config $_wpa_conf (saved=$_saved_profile)"
+    if [ "$_saved_profile" = "1" ]; then
+        if _wifi_try_saved "$_wpa_conf"; then
+            return 0
+        fi
+        log "wifi: saved profile FAILED ($_wpa_conf); falling back to default $_default_conf"
+        _wifi_quarantine_profile "$_wpa_conf" || true
+        _wifi_stop_supplicant
+        _wpa_conf=$_default_conf
+        _saved_profile=0
+        stage 6 "wifi: fallback: associate $NETREC_SSID_PRIMARY / $NETREC_SSID_SECONDARY"
+        log "wifi: fallback supplicant config $_wpa_conf"
+    fi
+    if _wifi_try_default "$_wpa_conf"; then
+        return 0
+    fi
+    log "wifi: FAILED with default config $_wpa_conf"
     return 1
 }
 
@@ -385,9 +462,13 @@ mark_online() {
         log "online: WAIT no misc device ($_misc) - cannot clear BCB"
     fi
     dump_dmesg
+    # POSIX (busybox ash) formatting of "22 2222" -> "22 or 2222"; the old
+    # bash-only ${NETREC_SSH_PORTS// / or } could fail with "bad substitution".
+    _ssh_ports_pretty=$(printf '%s' "$NETREC_SSH_PORTS" |
+        sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]][[:space:]]*/ or /g')
     log "=============================================="
     log " Nura netrec recovery READY"
-    log "   ssh root@$NETREC_IP  (${NETREC_SSH_PORTS// / or })"
+    log "   ssh root@$NETREC_IP  (${_ssh_ports_pretty:-$NETREC_SSH_PORTS})"
     log "   log: /cache/$NETREC_LOGFILE"
     log "   ctl: netrec-ctl {status|log|dmesg|retry-net|reboot-android}"
     log "=============================================="
@@ -408,7 +489,9 @@ do_full() {
         start_wifi || true
     fi
     start_sshd || true
-    if [ -f "$ONLINE" ] || { ip_any_assigned && ssh_listening; }; then
+    # Online = ONLINE marker OR (usable IPv4 AND sshd listening); see
+    # netrec_is_online() in netrec-common.sh (same check the watchdog uses).
+    if netrec_is_online; then
         mark_online
         return 0
     fi
@@ -417,15 +500,17 @@ do_full() {
     return 1
 }
 
-case "$1" in
-    full|"") do_full ;;
-    daemons) load_base_modules; start_daemons ;;
-    modem) start_modem_with_retry ;;
-    wlan) start_wlan ;;
-    wifi)
-        ip link set "$NETREC_IFACE" up 2>/dev/null
-        start_wifi && mark_online
-        ;;
-    sshd) start_sshd ;;
-    *) echo "usage: $0 {full|daemons|modem|wlan|wifi|sshd}" >&2; exit 2 ;;
-esac
+if [ "$_nec_net_sourced" = 0 ]; then
+    case "$1" in
+        full|"") do_full ;;
+        daemons) load_base_modules; start_daemons ;;
+        modem) start_modem_with_retry ;;
+        wlan) start_wlan ;;
+        wifi)
+            ip link set "$NETREC_IFACE" up 2>/dev/null
+            start_wifi && mark_online
+            ;;
+        sshd) start_sshd ;;
+        *) echo "usage: $0 {full|daemons|modem|wlan|wifi|sshd}" >&2; exit 2 ;;
+    esac
+fi

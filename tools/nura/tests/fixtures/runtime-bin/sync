@@ -1,0 +1,5 @@
+#!/bin/sh
+# fake sync for tools/nura/tests/test-runtime.sh: host `sync` can block for
+# seconds on a full filesystem; the watchdog's final sync must not delay tests.
+[ -n "${RT_CALLS:-}" ] && printf 'sync\n' >>"$RT_CALLS"
+exit 0

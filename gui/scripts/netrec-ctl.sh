@@ -8,13 +8,21 @@
 # Protocol (stable, all values plain text):
 #   netrec-ctl.sh status            -> key=value lines (see status below)
 #   netrec-ctl.sh images            -> "image|<name>|<size>|<md5|->|<path>|<mtime>"
-#   netrec-ctl.sh scan-images       -> force md5 scan (same output format ignored)
-#   netrec-ctl.sh flash-start <img> -> starts write, progress in $RUN/flash.state
-#   netrec-ctl.sh flash-status      -> key=value (state/percent/written/...)
-#   netrec-ctl.sh flash-cancel      -> abort running write
+#   netrec-ctl.sh scan-images       -> drop md5 cache, then print the image list
+#   netrec-ctl.sh flash-start <img> -> starts write, progress in $RUN/flash.state;
+#                                      on failure prints "state=error" + "error=..."
+#                                      and exits non-zero (R22 P1-12)
+#   netrec-ctl.sh flash-status      -> state/percent/written/total/speed/image/
+#                                      dryrun/message/error (R22 P0-1 canonical keys)
+#   netrec-ctl.sh flash-cancel      -> abort running write; sets state=cancelled
+#                                      and prints the new state (R22 P1-8)
 #   netrec-ctl.sh flash-clear       -> reset flash state
 #   netrec-ctl.sh rollback-start    -> write the recovery backup back
 #   netrec-ctl.sh reboot system|recovery
+#                                      recovery: resolve misc (DEV_MISC ->
+#                                      MISC_PART_DEV -> MISC_PART -> scan),
+#                                      write+verify the BCB, exit non-zero on
+#                                      failure (R22 P1-14)
 #   netrec-ctl.sh wifi-reconnect | ssh-start | adb-start
 #   netrec-ctl.sh log-tail [n]      -> raw log lines
 #
@@ -77,6 +85,8 @@ HOOK_SSH="$SCRIPTS_DIR/ssh-start.sh"
 HOOK_ADB="$SCRIPTS_DIR/adb-start.sh"
 HOOK_ROLLBACK="$SCRIPTS_DIR/rollback.sh"
 MISC_PART=""
+MISC_PART_DEV=""
+MISC_PART_SECTORS=8192   # misc is the 4 MiB (8192 * 512 B) partition on sagit
 CFG_FILE_DISPLAY="$CONF"
 
 if [ -f "$CONF" ]; then
@@ -382,7 +392,7 @@ cmd_images() {
 
 cmd_scan_images() {
     rm -f "$MD5_CACHE" 2>/dev/null
-    cmd_images >/dev/null
+    cmd_images
 }
 
 # ---------------------------------------------------------------------------
@@ -402,12 +412,26 @@ flash_progress() { # $1 written $2 total $3 speed $4 image $5 pct
 
 cmd_flash_start() {
     _img="$1"
-    if [ ! -f "$_img" ]; then
-        printf 'state=error\npercent=0\nwritten=0\ntotal=0\ndryrun=%s\nerror=镜像不存在: %s\n' \
-            "$FLASH_DRYRUN" "$_img" | write_flash_state
+    if [ -z "$_img" ] || [ ! -f "$_img" ]; then
+        _msg="镜像不存在: ${_img:-?}"
+        printf 'state=error\npercent=0\nwritten=0\ntotal=0\nimage=%s\ndryrun=%s\nerror=%s\n' \
+            "$(basename "${_img:-?}")" "$FLASH_DRYRUN" "$_msg" | write_flash_state
+        printf 'state=error\nerror=%s\n' "$_msg"
+        log "flash-start: $_msg"
         return 1
     fi
     _total=$(wc -c <"$_img" 2>/dev/null | tr -d ' ')
+    case "$_total" in
+        ''|*[!0-9]*) _total=0 ;;
+    esac
+    if [ "$_total" -le 0 ]; then
+        _msg="镜像为空: $_img"
+        printf 'state=error\npercent=0\nwritten=0\ntotal=0\nimage=%s\ndryrun=%s\nerror=%s\n' \
+            "$(basename "$_img")" "$FLASH_DRYRUN" "$_msg" | write_flash_state
+        printf 'state=error\nerror=%s\n' "$_msg"
+        log "flash-start: $_msg"
+        return 1
+    fi
     _target=$(resolve_target_dev)
     _md5=$(md5_cached "$_img")
     log "flash-start: img=$_img total=$_total target=$_target md5=$_md5 dryrun=$FLASH_DRYRUN"
@@ -430,7 +454,7 @@ cmd_flash_start() {
             printf 'state=done\npercent=100\nwritten=%s\ntotal=%s\nspeed=%s\nimage=%s\ndryrun=1\nmessage=%s\n' \
                 "$_total" "$_total" "$_speed" "$(basename "$_img")" \
                 "试运行完成（未写入设备）" | write_flash_state
-        ) &
+        ) >/dev/null 2>&1 &
         echo $! >"$FLASH_PID"
     else
         (
@@ -440,8 +464,8 @@ cmd_flash_start() {
                 if ! dd if="$_img" of="$_target" bs=4194304 \
                         skip=$((_off / 4194304)) seek=$((_off / 4194304)) \
                         count=1 conv=fsync 2>/dev/null; then
-                    printf 'state=error\npercent=%s\nwritten=%s\ntotal=%s\ndryrun=0\nerror=%s\n' \
-                        $((_off * 100 / _total)) "$_off" "$_total" \
+                    printf 'state=error\npercent=%s\nwritten=%s\ntotal=%s\nimage=%s\ndryrun=0\nerror=%s\n' \
+                        $((_off * 100 / _total)) "$_off" "$_total" "$(basename "$_img")" \
                         "dd 写入失败（offset $_off）" | write_flash_state
                     exit 1
                 fi
@@ -456,10 +480,10 @@ cmd_flash_start() {
                     write_flash_state
             done
             sync
-            printf 'state=done\npercent=100\nwritten=%s\ntotal=%s\ndryrun=0\nimage=%s\nmessage=%s\n' \
-                "$_total" "$_total" "$(basename "$_img")" \
+            printf 'state=done\npercent=100\nwritten=%s\ntotal=%s\nspeed=%s\nimage=%s\ndryrun=0\nmessage=%s\n' \
+                "$_total" "$_total" "$_speed" "$(basename "$_img")" \
                 "写入完成（未回读校验，请人工核对）" | write_flash_state
-        ) &
+        ) >/dev/null 2>&1 &
         echo $! >"$FLASH_PID"
     fi
     return 0
@@ -474,13 +498,33 @@ cmd_flash_status() {
 }
 
 cmd_flash_cancel() {
+    _img=""; _total=0; _written=0; _pct=0
+    if [ -f "$FLASH_STATE" ]; then
+        _img=$(sed -n 's/^image=//p' "$FLASH_STATE" 2>/dev/null | head -n 1)
+        _total=$(sed -n 's/^total=//p' "$FLASH_STATE" 2>/dev/null | head -n 1)
+        _written=$(sed -n 's/^written=//p' "$FLASH_STATE" 2>/dev/null | head -n 1)
+        _pct=$(sed -n 's/^percent=//p' "$FLASH_STATE" 2>/dev/null | head -n 1)
+    fi
+    case "$_total" in ''|*[!0-9]*) _total=0 ;; esac
+    case "$_written" in ''|*[!0-9]*) _written=0 ;; esac
+    case "$_pct" in ''|*[!0-9]*) _pct=0 ;; esac
     if [ -f "$FLASH_PID" ]; then
         _pid=$(cat "$FLASH_PID" 2>/dev/null)
-        [ -n "$_pid" ] && kill "$_pid" 2>/dev/null
+        if [ -n "$_pid" ]; then
+            kill "$_pid" 2>/dev/null
+            _n=0
+            while [ "$_n" -lt 10 ] && kill -0 "$_pid" 2>/dev/null; do
+                sleep 0.05 2>/dev/null || break
+                _n=$((_n + 1))
+            done
+        fi
         rm -f "$FLASH_PID" 2>/dev/null
     fi
-    printf 'state=error\npercent=0\nwritten=0\ntotal=0\ndryrun=%s\nerror=%s\n' \
-        "$FLASH_DRYRUN" "已中止" | write_flash_state
+    printf 'state=cancelled\npercent=%s\nwritten=%s\ntotal=%s\nimage=%s\ndryrun=%s\nmessage=%s\n' \
+        "$_pct" "$_written" "$_total" "$_img" "$FLASH_DRYRUN" "已中止" | write_flash_state
+    log "flash-cancel: cancelled (percent=${_pct}% written=${_written}/${_total})"
+    cat "$FLASH_STATE" 2>/dev/null
+    return 0
 }
 
 cmd_flash_clear() {
@@ -495,15 +539,18 @@ cmd_rollback_start() {
     if [ ! -f "$(rpath "$ROLLBACK_IMG")" ] && [ ! -f "$ROLLBACK_IMG" ]; then
         printf 'rollback_running=0\nrollback_done=1\nrollback_msg=备份镜像不存在\n' \
             >"$ROLLBACK_STATE"
+        cat "$ROLLBACK_STATE" 2>/dev/null
         return 1
     fi
     if [ "$ROLLBACK_EXECUTE" != "1" ] || [ ! -x "$HOOK_ROLLBACK" ]; then
         printf 'rollback_running=0\nrollback_done=1\nrollback_msg=未执行回滚：%s\n' \
             "$([ "$ROLLBACK_EXECUTE" = "1" ] && echo "回滚脚本缺失" || echo "dry-run (ROLLBACK_EXECUTE=0)")" \
             >"$ROLLBACK_STATE"
+        cat "$ROLLBACK_STATE" 2>/dev/null
         return 0
     fi
     printf 'rollback_running=1\nrollback_done=0\nrollback_msg=回滚执行中\n' >"$ROLLBACK_STATE"
+    cat "$ROLLBACK_STATE" 2>/dev/null
     (
         "$HOOK_ROLLBACK" "$ROLLBACK_IMG" "$(resolve_target_dev)" \
             >>"$CTL_LOG" 2>&1
@@ -514,7 +561,156 @@ cmd_rollback_start() {
             printf 'rollback_running=0\nrollback_done=1\nrollback_msg=回滚失败 (rc=%s)\n' \
                 "$_rc" >"$ROLLBACK_STATE"
         fi
-    ) &
+    ) >/dev/null 2>&1 &
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# misc partition (BCB) — R22 P1-14
+# ---------------------------------------------------------------------------
+# On the Nura recovery the GPT names are not exposed as /dev/block/by-name/misc
+# and netrec.conf configures MISC_PART_DEV (not the old MISC_PART).  Resolve
+# the misc device in this order:
+#   1. DEV_MISC from the discovery file ($NETREC_DEVS_FILE or /run/netrec.devs)
+#   2. MISC_PART_DEV from netrec.conf
+#   3. MISC_PART (legacy key)
+#   4. /dev/block/by-name/misc, /dev/block/bootdevice/by-name/misc,
+#      /dev/disk/by-partlabel/misc
+#   5. 4 MiB (8192-sector) partition scan via sysfs, preferring the cache /
+#      target LUN, then the unique 4 MiB partition
+#   6. static fallback $NETREC_MISC_FALLBACK (default /dev/sda9)
+# Every candidate is checked for existence and, when sysfs knows it, the
+# expected 4 MiB size so a wrong MISC_PART_DEV cannot overwrite another
+# partition.
+
+dev_disk_of() { # sda15 -> sda
+    case "${1##*/}" in
+    sd[a-z][0-9])    printf '%s' "${1##*/}" | sed 's/[0-9]$//' ;;
+    sd[a-z][0-9][0-9]) printf '%s' "${1##*/}" | sed 's/[0-9][0-9]$//' ;;
+    *)               printf '' ;;
+    esac
+}
+
+devs_get() { # $1 = key, $2 = devs file -> value
+    [ -r "$2" ] || return 0
+    sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1 | tr -d ' \r'
+}
+
+misc_sysfs_size() { # $1 = dev path -> sector count (empty when unknown)
+    _p="$1"
+    _real="$_p"
+    if have readlink; then
+        _r=$(readlink -f "$_p" 2>/dev/null) && [ -n "$_r" ] && _real="$_r"
+    fi
+    _n="${_real##*/}"
+    for _base in "${NETREC_SYS_BLOCK:-/sys/class/block}" /sys/class/block; do
+        if [ -r "$_base/$_n/size" ]; then
+            cat "$_base/$_n/size" 2>/dev/null
+            return 0
+        fi
+    done
+    return 1
+}
+
+misc_candidate_ok() { # $1 = path; must exist and look like the 4 MiB misc
+    [ -n "$1" ] || return 1
+    [ -e "$1" ] || return 1
+    [ -d "$1" ] && return 1
+    _sz=$(misc_sysfs_size "$1") || _sz=""
+    if [ -n "$_sz" ] && [ "$_sz" != "$MISC_PART_SECTORS" ]; then
+        return 1
+    fi
+    return 0
+}
+
+resolve_misc_dev() {
+    _devs="${NETREC_DEVS_FILE:-$(rpath /run/netrec.devs)}"
+    _cache=""
+    if [ -r "$_devs" ]; then
+        _d=$(devs_get DEV_MISC "$_devs")
+        if misc_candidate_ok "$_d"; then
+            printf '%s' "$_d"
+            return 0
+        fi
+        _cache=$(devs_get DEV_CACHE "$_devs")
+    fi
+    # config: the key the image actually ships (R22 P1-14)
+    if misc_candidate_ok "${MISC_PART_DEV:-}"; then
+        printf '%s' "$MISC_PART_DEV"
+        return 0
+    fi
+    if misc_candidate_ok "${MISC_PART:-}"; then
+        printf '%s' "$MISC_PART"
+        return 0
+    fi
+    for _p in "$(rpath /dev/block/by-name/misc)" \
+              "$(rpath /dev/block/bootdevice/by-name/misc)" \
+              "$(rpath /dev/disk/by-partlabel/misc)"; do
+        if misc_candidate_ok "$_p"; then
+            printf '%s' "$_p"
+            return 0
+        fi
+    done
+    # size scan: 4 MiB partition on the cache LUN first, then any unique one
+    [ -n "$_cache" ] || _cache=$(resolve_target_dev)
+    _luns="$(dev_disk_of "$_cache") X"
+    for _lun in $_luns; do
+        [ "$_lun" = "X" ] && _lun=""
+        _cnt=0; _first=""; _same=""
+        for _blk in "${NETREC_SYS_BLOCK:-/sys/class/block}"/sd*[0-9]*; do
+            [ -r "$_blk/size" ] || continue
+            [ "$(cat "$_blk/size" 2>/dev/null)" = "$MISC_PART_SECTORS" ] || continue
+            _name="${_blk##*/}"
+            _cand="$(rpath "/dev/$_name")"
+            misc_candidate_ok "$_cand" || continue
+            _cnt=$((_cnt + 1))
+            _first="$_cand"
+            if [ -n "$_lun" ] && [ "$(dev_disk_of "$_name")" = "$_lun" ]; then
+                _same="$_cand"
+            fi
+        done
+        if [ -n "$_same" ]; then
+            printf '%s' "$_same"
+            return 0
+        fi
+        if [ -z "$_lun" ] && [ "$_cnt" -eq 1 ]; then
+            printf '%s' "$_first"
+            return 0
+        fi
+    done
+    _fb="${NETREC_MISC_FALLBACK:-/dev/sda9}"
+    for _p in "$(rpath "$_fb")" "$_fb"; do
+        if misc_candidate_ok "$_p"; then
+            printf '%s' "$_p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+bcb_probe() { # readable?
+    dd if="$1" bs=512 count=1 of=/dev/null 2>/dev/null
+}
+
+bcb_read() { # first 32 bytes, NULs stripped (bootloader message)
+    dd if="$1" bs=1 count=32 2>/dev/null | tr -d '\000'
+}
+
+bcb_write() { # $1 = misc dev, $2 = command (empty clears the BCB)
+    _tmp="$RUN/netrec-bcb.tmp"
+    dd if=/dev/zero of="$_tmp" bs=1024 count=4 2>/dev/null || return 1
+    if [ -n "$2" ]; then
+        printf '%s' "$2" | dd of="$_tmp" bs=1 conv=notrunc 2>/dev/null || {
+            rm -f "$_tmp"
+            return 1
+        }
+    fi
+    dd if="$_tmp" of="$1" bs=4096 count=1 conv=notrunc 2>>"$CTL_LOG" || {
+        rm -f "$_tmp"
+        return 1
+    }
+    sync
+    rm -f "$_tmp" 2>/dev/null
     return 0
 }
 
@@ -522,27 +718,62 @@ cmd_reboot() {
     _what="${1:-system}"
     sync
     if [ "$_what" = "recovery" ]; then
-        _misc="$(rpath /dev/block/by-name/misc)"
-        if [ -n "$MISC_PART" ]; then
-            _misc="$MISC_PART"
+        _misc=$(resolve_misc_dev) || _misc=""
+        if [ -z "$_misc" ]; then
+            log "reboot: ERROR no misc partition found (DEV_MISC/MISC_PART_DEV/MISC_PART/scan)"
+            printf 'error=未找到 misc 分区，无法写入 boot-recovery\n'
+            return 1
         fi
-        if [ -e "$_misc" ]; then
-            # Android bootloader message: "boot-recovery" at misc offset 0
-            printf 'boot-recovery' >"$_misc" 2>/dev/null ||
-                log "WARN: could not write boot-recovery to $_misc"
-            log "reboot: misc <- boot-recovery"
-        else
-            log "reboot: no misc partition, plain reboot"
+        _sz=$(misc_sysfs_size "$_misc") || _sz=""
+        if [ -n "$_sz" ] && [ "$_sz" != "$MISC_PART_SECTORS" ]; then
+            log "reboot: ERROR misc=$_misc size=$_sz sectors != $MISC_PART_SECTORS"
+            printf 'error=misc 分区大小不符（%s 扇区），拒绝写入\n' "$_sz"
+            return 1
         fi
+        if ! bcb_probe "$_misc"; then
+            log "reboot: ERROR misc=$_misc is not readable"
+            printf 'error=无法读取 misc 分区: %s\n' "$_misc"
+            return 1
+        fi
+        _before=$(bcb_read "$_misc" 2>/dev/null)
+        log "reboot: recovery misc=$_misc bcb_before='$_before'"
+        if ! bcb_write "$_misc" "boot-recovery"; then
+            log "reboot: ERROR writing boot-recovery to $_misc failed"
+            printf 'error=写入 boot-recovery 失败: %s\n' "$_misc"
+            return 1
+        fi
+        _after=$(bcb_read "$_misc" 2>/dev/null)
+        case "$_after" in
+            boot-recovery*)
+                log "reboot: misc <- boot-recovery verified on $_misc (bcb='$_after')"
+                ;;
+            *)
+                log "reboot: ERROR BCB readback mismatch on $_misc: '$_after'"
+                printf 'error=BCB 回读校验失败: %s\n' "$_after"
+                return 1
+                ;;
+        esac
     fi
     log "reboot: $_what"
     if have reboot; then
-        reboot -f 2>/dev/null || reboot
+        if reboot -f 2>/dev/null; then
+            return 0
+        fi
+        if reboot 2>/dev/null; then
+            return 0
+        fi
     elif have busybox; then
-        busybox reboot -f
+        if busybox reboot -f 2>/dev/null; then
+            return 0
+        fi
     else
-        echo b >"$(rpath /proc/sysrq-trigger)" 2>/dev/null
+        if echo b >"$(rpath /proc/sysrq-trigger)" 2>/dev/null; then
+            return 0
+        fi
     fi
+    log "reboot: ERROR reboot command failed"
+    printf 'error=重启命令执行失败\n'
+    return 1
 }
 
 run_hook() { # $1 = hook path, $2 = description

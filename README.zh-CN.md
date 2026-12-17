@@ -8,7 +8,7 @@
 
 本仓库是 R20 的 **sanitized 公开导出**，共三个 commit、无旧历史：initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit `2318c55` 叠加源仓库 `af3a85a`
 （**R19：每次启动随机 6 位 SSH 登录码 + 并行会话 + `ssh-parallel.sh`**）；第三个 commit 加入本双语 README（与 `DESCRIPTION.txt`）。
-**2026-12-17 审阅修复**为之后的提交——逐条清单见 [§10](#10-2026-12-17-审阅修复记录) 与 [AUDIT.md](AUDIT.md)（commit/文件数）。
+**2026-12-17 审阅修复**为之后的提交：三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）加源码同步提交——逐条清单见 [§10](#10-2026-12-17-审阅修复记录) 与 [AUDIT.md](AUDIT.md)（commit/文件数）。
 仓库**不含** recovery 镜像成品、设备备份/分区表/dump、第三方二进制、密钥、日志与本地路径；
 移除清单与复查方法见 [AUDIT.md](AUDIT.md)。
 
@@ -46,7 +46,7 @@ modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络
 | 项 | 状态 |
 |---|---|
 | recovery 镜像构建 | ✅ `tools/build-nura-recovery.sh` 可复现（固定 mtime + `gzip -9n`，连续两次构建 md5 一致） |
-| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB；主机套件：`test-wifi.sh` 22/22、`test-ssh.sh` 17（SKIP 单列）、`test-runtime.sh` 15/15、`test-build-script.sh` 6/6、`build-nura-recovery.sh --selftest` 12/12；`selftest-host.sh` 在当前 firmware-free 镜像上为 44/46——2 个失败是已知 stale 断言（misc 路径、镜像内 `mba.mbn`），记录在审阅笔记中 |
+| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB；主机套件：`test-wifi.sh` 22/22、`test-ssh.sh` 17（SKIP 单列）、`test-runtime.sh` 15/15、`test-build-script.sh` 6/6、`build-nura-recovery.sh --selftest` 12/12；`selftest-host.sh` 在当前 firmware-free 镜像上 **49/49**（原 2 项 stale 断言——misc `<dev>/sda9` 路径、镜像内 `mba.mbn`——已在 2026-12-17 审阅修复中改正） |
 | 真机启动 | ✅ Nura recovery 在 recovery 槽真实启动；fbcon 自动解绑、触屏（Synaptics S3330）可用 |
 | 网络 | ✅ Wi-Fi 连接成功（开放网络示例配置）、静态 IP 在线、默认路由/DNS 正常 |
 | SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件（真机验证） |
@@ -110,7 +110,7 @@ cd gui
 ./build.sh host              # -> bin/netrec-gui-host（gcc + SDL2）
 ./build.sh shots             # 14 屏截图（可选，需要 ffmpeg 拼 contact sheet）
 ./build.sh aarch64           # -> bin/netrec-gui-aarch64（clang + 静态 musl）
-./build.sh test              # launcher 触摸检测测试
+./build.sh test              # launcher 触摸检测测试（37 用例）
 ./build.sh probe             # UI 点击链路冒烟测试（30 PASS）
 ./build.sh shell-probe       # backend_shell Wi-Fi/flash 协议与异步轮询测试（226 项）
 ./build.sh ctl-test          # R22：只跑 flash/ctl fixture 与两个 ctl host 测试
@@ -148,7 +148,7 @@ VERIFY_PROFILE=nura ./tools/verify-recovery.sh --skip-device --image artifacts/n
 cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 3) 主机侧单元测试（不连手机）
-./tools/nura/selftest-host.sh                 # 需要已构建镜像（当前 firmware-free 镜像 44/46，2 项 stale 断言）
+./tools/nura/selftest-host.sh                 # 需要已构建镜像（当前 firmware-free 镜像 49/49）
 ./tools/nura/tests/test-wifi.sh               # Wi-Fi 后端/ctl 协议（22 用例）
 ./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（17 用例；SKIP 不计 PASS）
 ./tools/nura/tests/test-runtime.sh            # R23：ONLINE/看门狗/profile 回退/构建脚本辅助（15 用例）
@@ -260,9 +260,9 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 
 ## 10. 2026-12-17 审阅修复记录
 
-针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成，并随审阅修复提交同步到本公开仓库；文档与工具修复在本次 README/docs 提交中（R25）。
+针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成并在源仓库提交为 `90cf654`，随后随源码同步提交带入本公开仓库；文档与工具修复在三个 `docs:` 提交中（R25）。
 
-> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交；源码同步 / 审阅修复提交 = **`<由 lead 填写>`**。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值。
+> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）；源码同步 / 审阅修复提交 = **`<pending-sync-sha>`**（源仓库 R22–R25 修复 = `90cf654`；最后一个 commit 仅回填该 SHA 以保证引用可达）。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值（`185` 文件 / `8` commits；最后一个 commit 仅回填源码同步 SHA）。
 
 ### P0
 
@@ -307,7 +307,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 | P2-7 | POSIX 声明脚本里用了 bashism `${NETREC_SSH_PORTS// / or }` | 改 POSIX shell 写法 | `tools/nura/netrec-net.sh` |
 | P2-8 | SSID 为空时 `memcpy(dst, src, n)` 自我拷贝 | 加自我拷贝保护 | `gui/src/backend_shell.c` |
 | P2-9 | capture 缓冲满 SIGKILL 子进程后仍按成功返回 | 向调用方返回明确的溢出错误 | `gui/src/backend_util.c` |
-| P2-10 | `selftest-host.sh` 的 `sh -n` 清单不全；构建期无语法闸门 | 补齐 selftest 语法清单；构建期加 `sh -n` 闸门；新增 host 套件 `test-runtime.sh`（15）与 `test-build-script.sh`（6）覆盖 R23 修复 | `tools/remote/selftest.sh`、`tools/build-nura-recovery.sh`、`tools/nura/tests/test-runtime.sh`、`tools/nura/tests/test-build-script.sh` |
+| P2-10 | `selftest-host.sh` 的 `sh -n` 清单不全；构建期无语法闸门 | 补齐 selftest 语法清单；构建期加 `sh -n` 闸门；新增 host 套件 `test-runtime.sh`（15）与 `test-build-script.sh`（6）覆盖 R23 修复；`selftest-host.sh` 的两项 stale 断言也已修复（现 49/49） | `tools/remote/selftest.sh`、`tools/build-nura-recovery.sh`、`tools/nura/tests/test-runtime.sh`、`tools/nura/tests/test-build-script.sh` |
 
 刻意不改：Wi-Fi 行协议本身（仅作为已知限制记录）、`--execute` 守卫下的刷写行为语义。
 

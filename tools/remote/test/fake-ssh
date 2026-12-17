@@ -24,6 +24,7 @@
 #   FAKE_NO_FB=1         没有 /dev/fb0
 #   FAKE_SSH_FAIL=1      整条 ssh 通道不可达（exit 255）
 #   FAKE_EMIT_LINKS=1    额外输出 /dev/disk/by-partlabel 链接（测试链接回退路径）
+#   FAKE_EXTRA_PARTS     "name:sectors:start ..." 额外分区（测试覆盖/区间重叠冲突）
 # =============================================================================
 set -uo pipefail
 
@@ -84,15 +85,27 @@ gv() {
 
 # 分区表：真实设备名 -> fake 设备名
 part_table() {
-    local d sz disk idx letter fakename
-    while read -r d sz; do
+    local d sz start disk idx letter fakename
+    while read -r d sz start; do
         case "$d" in ''|'#'*) continue ;; esac
         disk="${d%%[0-9]*}"; idx="${d##*[!0-9]}"
         letter="${LUNLETTER[$disk]:-}"
         [ -n "$letter" ] || continue
         fakename="$letter$idx"
-        printf 'PART|%s|%s\n' "$fakename" "$((sz / 512))"
+        if [ -n "${start:-}" ]; then
+            printf 'PART|%s|%s|%s\n' "$fakename" "$((sz / 512))" "$start"
+        else
+            printf 'PART|%s|%s\n' "$fakename" "$((sz / 512))"
+        fi
     done <"$FIXTURE"
+    if [ -n "${FAKE_EXTRA_PARTS:-}" ]; then
+        local spec en es ec
+        for spec in $FAKE_EXTRA_PARTS; do
+            IFS=: read -r en es ec <<<"$spec"
+            [ -n "$en" ] && [ -n "$es" ] && [ -n "$ec" ] || continue
+            printf 'PART|%s|%s|%s\n' "$en" "$es" "$ec"
+        done
+    fi
 }
 
 py_md5_prefix() { # $1=file $2=size [$3=corrupt]  -> md5 of first size bytes, zero padded
@@ -325,14 +338,40 @@ handle_cmd() {
             cat >"$(devpath "$p")"
             ;;
         dd\ of=*)
-            if [ "${FAKE_FAIL_STREAM:-0}" = "1" ]; then exit 1; fi
-            local dev pf
-            dev="$(printf '%s' "$c" | sed -n 's/^dd of=\([^ ]*\).*/\1/p')"
-            dev="${dev#\'}"; dev="${dev%\'}"
-            pf="$(partfile "$dev")"
-            mkdir -p "$(dirname -- "$pf")"
-            cat >"$pf"
-            echo "$(wc -c <"$pf") bytes written (fake stream)"
+            # 真实执行主机发来的整条流式写命令链（dd && sync && { blockdev ...; } && sync）：
+            # 用假 dd/sync/blockdev 走一遍 shell 语义，这样“dd 失败但末尾 ; sync 掩盖”
+            # 这类真实缺陷才能被离线测出来（P1-9）。
+            local bin="$FAKE_STATE/.ddbin.$$"
+            mkdir -p "$bin"
+            cat >"$bin/dd" <<'DDEOF'
+#!/usr/bin/env bash
+of=""
+for a in "$@"; do
+    case "$a" in
+        of=*) of="${a#of=}"; of="${of#\'}"; of="${of%\'}" ;;
+    esac
+done
+if [ "${FAKE_FAIL_STREAM:-0}" = "1" ]; then
+    echo "dd: write error: Input/output error" >&2
+    exit 1
+fi
+if [ -z "$of" ]; then
+    echo "dd: missing of=" >&2
+    exit 1
+fi
+b="${of#/dev/}"
+pf="${FAKE_DEV_ROOT:?}/dev/$b.img"
+mkdir -p "$(dirname -- "$pf")"
+cat >"$pf"
+echo "$(wc -c <"$pf") bytes written (fake stream)"
+DDEOF
+            printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sync"
+            printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/blockdev"
+            chmod +x "$bin/dd" "$bin/sync" "$bin/blockdev"
+            PATH="$bin:$PATH" bash -c "$c"
+            local rc=$?
+            rm -rf "$bin"
+            exit "$rc"
             ;;
         dd\ if=/dev/fb0*)
             local size

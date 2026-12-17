@@ -55,7 +55,7 @@
 
 ## 补充（2026-12-12 22:16）：Wi-Fi 是开放网络，无需密码
 
-路由器（192.168.2.1，ImmortalWrt）的 AP 均为开放式（`encryption='none'`）：
+路由器（192.168.2.1，开源固件）的 AP 均为开放式（`encryption='none'`）：
 - `MyRouter-2.4G`（MT7981 2.4G，HE40）
 - `MyRouter-5G`（MT7981 5G，HE160）——手机当前即连这个（192.168.2.100）
 → recovery 的 wpa_supplicant 只需 open network 配置，无 PSK/隐私问题：

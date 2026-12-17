@@ -15,6 +15,12 @@
 #   wifi_connect <ssid> <sec> [psk]
 #                                 spawn the background worker, wait for the
 #                                 result, print "wifi-connect|ok|...|fail|..."
+#                                 On success (and when a failed attempt restores
+#                                 the previous network with an IP) the ONLINE
+#                                 marker is written so netrec-watchdog disarms
+#                                 (R23 P0-2).  A failed attempt reports state=
+#                                 failed immediately, then restores in the
+#                                 background worker.
 #   wifi_disconnect               disconnect + drop IP, print "wifi-disconnect|ok"
 #   wifi_status                   print the one-line wifi-status protocol record
 #   wifi_saved_conf_path          echo /cache/nura-wifi.conf if a usable saved
@@ -60,6 +66,16 @@
 #   WIFI_ASSOC_TIMEOUT=20          seconds to wait for wpa_state=COMPLETED
 #   WIFI_POLL_INTERVAL=1           seconds between status polls
 #   WIFI_CONNECT_DEADLINE=55       seconds the ctl caller waits for the worker
+#   WIFI_RESTORE_PREV_TIMEOUT=12   seconds restore waits for the previous net
+#   WIFI_RESTORE_BOOT_TIMEOUT=15   seconds restore waits after supplicant restart
+#   WIFI_BOOT_CONF=<dir>/wpa_supplicant.conf  built-in open-SSID config used by
+#                                  restore (default ${NETREC_ETC:-/etc/netrec}/...)
+#   NETREC_ONLINE=/run/netrec.online  ONLINE marker path written on success;
+#                                  $ONLINE (from netrec-common.sh) wins if set.
+#                                  The GUI ctl runs this library without
+#                                  netrec-common.sh and with WIFI_RUN=/tmp/netrec,
+#                                  so the device default is the canonical
+#                                  /run/netrec.online, not $WIFI_RUN/netrec.online.
 #   WIFI_SCAN_WAIT=4               seconds to wait for wpa_cli scan_results
 #   WIFI_SCAN_BUDGET=15            hard scan budget (seconds)
 #   WIFI_IW_SCAN_TIMEOUT=10        fallback `iw scan` timeout (seconds)
@@ -71,6 +87,10 @@
 # Connection uses wpa_cli add_network/set_network/select_network; a successful
 # connect saves the profile for the next recovery boot (netrec-net.sh prefers
 # it over /etc/netrec/wpa_supplicant.conf).
+# R23 P0-2: a successful connect writes the ONLINE marker (see _nw_mark_online)
+# even when this file is used by the touch GUI (gui-netrec-ctl.sh), which does
+# not source netrec-common.sh.  netrec-watchdog.sh additionally accepts
+# "usable IPv4 + sshd listening" as an online signal.
 
 # ---------------------------------------------------------------------------
 # defaults / init
@@ -83,11 +103,13 @@ _nw_init() {
     WPA_SUPPLICANT_BIN=${WPA_SUPPLICANT_BIN:-wpa_supplicant}
     WIFI_CACHE_CONF=${WIFI_CACHE_CONF:-/cache/nura-wifi.conf}
     NETREC_CONF=${NETREC_CONF:-${NETREC_ETC:-/etc/netrec}/netrec.conf}
-    WIFI_RESOLV_CONF=${WIFI_RESOLV_CONF:-/etc/resolv.conf}
+    WIFI_RESOLV_CONF=${WIFI_RESOLV_CONF:-${NETREC_RESOLV_CONF:-/etc/resolv.conf}}
     WIFI_SAVE_CONFIG=${WIFI_SAVE_CONFIG:-1}
     WIFI_ASSOC_TIMEOUT=${WIFI_ASSOC_TIMEOUT:-20}
     WIFI_POLL_INTERVAL=${WIFI_POLL_INTERVAL:-1}
     WIFI_CONNECT_DEADLINE=${WIFI_CONNECT_DEADLINE:-55}
+    WIFI_RESTORE_PREV_TIMEOUT=${WIFI_RESTORE_PREV_TIMEOUT:-12}
+    WIFI_RESTORE_BOOT_TIMEOUT=${WIFI_RESTORE_BOOT_TIMEOUT:-15}
     WIFI_SCAN_WAIT=${WIFI_SCAN_WAIT:-4}
     WIFI_SCAN_BUDGET=${WIFI_SCAN_BUDGET:-15}
     WIFI_IW_SCAN_TIMEOUT=${WIFI_IW_SCAN_TIMEOUT:-10}
@@ -125,6 +147,45 @@ _nw_now() {
 
 _nw_sleep() {
     sleep "${WIFI_POLL_INTERVAL:-1}" 2>/dev/null || sleep 1
+}
+
+# ---------------------------------------------------------------------------
+# ONLINE marker (R23 P0-2)
+# ---------------------------------------------------------------------------
+# The boot path gets ONLINE=$NETREC_RUN/netrec.online from netrec-common.sh.
+# The GUI ctl sources this library directly (no netrec-common.sh) and runs with
+# WIFI_RUN=/tmp/netrec, while init/watchdog watch /run/netrec.online; so the
+# default here is the canonical /run/netrec.online and host tests can override
+# it with NETREC_ONLINE (or ONLINE).
+_nw_online_path() {
+    if [ -n "${ONLINE:-}" ]; then
+        printf '%s' "$ONLINE"
+        return 0
+    fi
+    if [ -n "${NETREC_ONLINE:-}" ]; then
+        printf '%s' "$NETREC_ONLINE"
+        return 0
+    fi
+    printf '%s' /run/netrec.online
+}
+
+# Write the ONLINE marker (best effort).  In netrec-net.sh context mark_online
+# is also defined: it clears the misc BCB and updates status/log, so delegate
+# to it after creating the marker.  Failure to write the marker never fails a
+# Wi-Fi connection: the watchdog still accepts wlan0 IP + sshd as online.
+_nw_mark_online() {
+    _nw_op=$(_nw_online_path)
+    _nw_od=${_nw_op%/*}
+    [ "$_nw_od" = "$_nw_op" ] || [ -d "$_nw_od" ] || mkdir -p "$_nw_od" 2>/dev/null
+    if printf '1\n' >"$_nw_op" 2>/dev/null; then
+        _nw_log "online: marked $_nw_op (watchdog disarmed)"
+        if type mark_online >/dev/null 2>&1; then
+            mark_online >/dev/null 2>&1 || _nw_log "online: mark_online returned $?"
+        fi
+        return 0
+    fi
+    _nw_log "online: WARN cannot write $_nw_op (watchdog IP+sshd fallback remains)"
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -293,14 +354,25 @@ _nw_psk_arg() {
     fi
 }
 
+# built-in open-SSID config path (device: /etc/netrec/wpa_supplicant.conf;
+# host tests may point NETREC_ETC or WIFI_BOOT_CONF at a fixture)
+_nw_boot_conf_path() {
+    if [ -n "${WIFI_BOOT_CONF:-}" ]; then
+        printf '%s' "$WIFI_BOOT_CONF"
+        return 0
+    fi
+    printf '%s' "${NETREC_ETC:-/etc/netrec}/wpa_supplicant.conf"
+}
+
 # supplicant config: saved profile first, then the built-in open-SSID config
 _nw_wpa_conf_path() {
     if [ -r "$WIFI_CACHE_CONF" ] && grep -q '^[[:space:]]*network=' "$WIFI_CACHE_CONF" 2>/dev/null; then
         printf '%s' "$WIFI_CACHE_CONF"
         return 0
     fi
-    if [ -r /etc/netrec/wpa_supplicant.conf ]; then
-        printf '%s' /etc/netrec/wpa_supplicant.conf
+    _nw_bc=$(_nw_boot_conf_path)
+    if [ -r "$_nw_bc" ]; then
+        printf '%s' "$_nw_bc"
         return 0
     fi
     return 1
@@ -761,6 +833,9 @@ wifi_save_profile() { # $1 ssid  $2 security  $3 psk (may be empty)
 # supplicant's select_network only *disables* the other networks).
 # Stage 2: if that fails, restart wpa_supplicant with the boot config and apply
 # the static address so 192.168.2.240 always comes back.
+# R23 P0-2: when the restore regains association + an IP, the ONLINE marker is
+# written again (the boot may have been online before the failed GUI attempt).
+# Returns 0 only when wpa_state=COMPLETED AND a usable IPv4 address is up.
 wifi_restore_default() {
     _nw_rprev=${1:-}
     _nw_log "restore: previous network id='${_nw_rprev:-none}'"
@@ -769,7 +844,7 @@ wifi_restore_default() {
         _nw_wpa select_network "$_nw_rprev" >/dev/null 2>&1 || true
         _nw_wpa reassociate >/dev/null 2>&1 || true
         _nw_rw=0
-        while [ "$_nw_rw" -lt 15 ]; do
+        while [ "$_nw_rw" -lt "${WIFI_RESTORE_PREV_TIMEOUT:-12}" ]; do
             [ "$(_nw_wpa_status_field wpa_state 2>/dev/null)" = "COMPLETED" ] && break
             sleep 1
             _nw_rw=$((_nw_rw + 1))
@@ -780,26 +855,44 @@ wifi_restore_default() {
         killall wpa_supplicant >/dev/null 2>&1 || pkill -x wpa_supplicant >/dev/null 2>&1 || true
         sleep 1
         ip link set "$WIFI_IFACE" up 2>/dev/null || true
-        wpa_supplicant -B -Dnl80211 -i "$WIFI_IFACE" \
-            -c /etc/netrec/wpa_supplicant.conf -P /run/wpa_supplicant.pid \
-            >>"$WIFI_LOG" 2>&1 || true
+        _nw_rconf=$(_nw_boot_conf_path) || _nw_rconf=""
+        if [ -n "$_nw_rconf" ] && [ -r "$_nw_rconf" ] &&
+                command -v "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" >/dev/null 2>&1; then
+            "${WPA_SUPPLICANT_BIN:-wpa_supplicant}" -B -Dnl80211 -i "$WIFI_IFACE" \
+                -c "$_nw_rconf" -P "$WIFI_RUN/wpa_supplicant.pid" \
+                >>"$WIFI_LOG" 2>&1 || true
+        else
+            _nw_log "restore: no boot config ($_nw_rconf) or supplicant binary; skipping restart"
+        fi
         _nw_rw=0
-        while [ "$_nw_rw" -lt 20 ]; do
+        while [ "$_nw_rw" -lt "${WIFI_RESTORE_BOOT_TIMEOUT:-15}" ]; do
             [ "$(_nw_wpa_status_field wpa_state 2>/dev/null)" = "COMPLETED" ] && break
             sleep 1
             _nw_rw=$((_nw_rw + 1))
         done
     fi
-    # the home/static address must come back for ssh; DHCP as a last resort
-    if wifi_apply_static; then
-        _nw_log "restore: static $NETREC_IP applied"
-    elif wifi_apply_dhcp; then
-        _nw_log "restore: DHCP ip=$(_nw_iface_ip) applied"
+    _nw_rstate=$(_nw_wpa_status_field wpa_state 2>/dev/null)
+    if [ "$_nw_rstate" = "COMPLETED" ]; then
+        # the home/static address must come back for ssh; DHCP as a last resort
+        if wifi_apply_static; then
+            _nw_log "restore: static $NETREC_IP applied"
+        elif wifi_apply_dhcp; then
+            _nw_log "restore: DHCP ip=$(_nw_iface_ip) applied"
+        else
+            _nw_log "restore: no addressing could be applied"
+        fi
     else
-        _nw_log "restore: no addressing could be applied"
+        _nw_log "restore: supplicant not associated; skipping address setup"
     fi
-    _nw_log "restore: done (wpa_state=$(_nw_wpa_status_field wpa_state 2>/dev/null) ip=$(_nw_iface_ip))"
-    return 0
+    _nw_rip=$(_nw_iface_ip)
+    _nw_log "restore: done (wpa_state=${_nw_rstate:-unknown} ip=${_nw_rip:-none})"
+    if [ "$_nw_rstate" = "COMPLETED" ] && wifi_has_ip; then
+        _nw_mark_online || true
+        _nw_log "restore: connectivity restored (ONLINE marker set)"
+        return 0
+    fi
+    _nw_log "restore: connectivity NOT restored"
+    return 1
 }
 
 wifi_connect_worker() { # $1 ssid  $2 security  $3 psk
@@ -860,11 +953,18 @@ wifi_connect_worker() { # $1 ssid  $2 security  $3 psk
 
     # NOTE: do not remove the other networks: select_network() only disables
     # them, and we need them for wifi_restore_default() if this attempt fails.
+    # Explicitly disable the previously active network too (the fixture/older
+    # supplicants log it; select_network also disables other networks).
+    if [ -n "$_nw_cprev" ]; then
+        _nw_wpa disable_network "$_nw_cprev" >/dev/null 2>&1 || true
+    fi
 
     if ! _nw_wpa select_network "$_nw_cid" >/dev/null 2>&1; then
         _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1
-        wifi_restore_default "$_nw_cprev"
+        # R23: report the failure first so the ctl caller gets the real error
+        # promptly, then restore the previous network (which may re-mark online).
         _nw_worker_fail "$_nw_cssid" select-network-failed
+        wifi_restore_default "$_nw_cprev" || true
         return 1
     fi
     _nw_log "worker: select_network $_nw_cid, waiting up to ${WIFI_ASSOC_TIMEOUT}s for COMPLETED"
@@ -880,8 +980,8 @@ wifi_connect_worker() { # $1 ssid  $2 security  $3 psk
     if [ "$_nw_cstate" != "COMPLETED" ]; then
         _nw_log "worker: association timeout (last wpa_state=${_nw_cstate:-unknown})"
         _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1 || true
-        wifi_restore_default "$_nw_cprev"
         _nw_worker_fail "$_nw_cssid" assoc-timeout
+        wifi_restore_default "$_nw_cprev" || true
         return 1
     fi
     _nw_log "worker: associated (wpa_state=COMPLETED)"
@@ -912,14 +1012,18 @@ wifi_connect_worker() { # $1 ssid  $2 security  $3 psk
         fi
     fi
     if [ -z "$_nw_cip" ]; then
-        wifi_restore_default "$_nw_cprev"
+        _nw_wpa remove_network "$_nw_cid" >/dev/null 2>&1 || true
         _nw_worker_fail "$_nw_cssid" ip-config-failed
+        wifi_restore_default "$_nw_cprev" || true
         return 1
     fi
 
     wifi_save_profile "$_nw_cssid" "$_nw_csec" "$_nw_cpsk" ||
         _nw_log "worker: saving profile failed (session still connected)"
 
+    # R23 P0-2: disarm the watchdog as soon as the connection is usable, before
+    # the GUI observes state=connected.
+    _nw_mark_online || true
     _nw_state_set connect "state=connected" "ssid=$_nw_cssid" "error=" \
         "ip=$_nw_cip" "ip_source=$_nw_csrc" "security=$_nw_csec"
     _nw_log "worker: connected ssid=$_nw_cssid ip=$_nw_cip ($_nw_csrc)"

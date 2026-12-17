@@ -76,6 +76,14 @@ static int pred_scan_done(const netrec_state_t *st)
     return !st->wifi_scanning && st->wifi_scan_done;
 }
 
+static int pred_init_done(const netrec_state_t *st)
+{
+    /* R22 P1-13: initial status/images are fetched asynchronously; the
+     * snapshot has landed once both fields are populated. */
+    return st->mode[0] != '\0' && st->ssid[0] != '\0' &&
+           st->target_part[0] != '\0';
+}
+
 static int pred_not_connecting(const netrec_state_t *st)
 {
     return !st->wifi_connecting && st->wifi != NETREC_WIFI_CONNECTING;
@@ -131,6 +139,8 @@ int main(int argc, char **argv)
     }
     netrec_state_init(&st);
     backend_poll(be, &st); /* init: runs status + images through the stub */
+    CHECK(wait_until(be, &st, 4000, pred_init_done, &worst),
+          "async init snapshot arrives (status parsed)");
     CHECK(strcmp(st.ssid, "MyRouter-2.4G") == 0 && st.wifi == NETREC_WIFI_UP,
           "init parses `status` (wifi=%s ssid=%s)", netrec_wifi_name(st.wifi),
           st.ssid);
@@ -164,11 +174,20 @@ int main(int argc, char **argv)
           "failure error propagated (%s)", st.wifi_error);
 
     /* --- connect: good password -> UP + IP ----------------------------- */
+    /* First exercise the empty-SSID "connecting" state (R22 P2 self-copy). */
+    setenv("STUB_EMPTY_CONNECT_SSID", "1", 1);
+    setenv("STUB_CONNECT_DELAY", "0.6", 1);
     snprintf(arg, sizeof(arg), "%s\t%s\t%s", "Xiaomi_5G", "WPA2", "changeme");
     CHECK(backend_action(be, &st, NETREC_ACT_WIFI_CONNECT, arg) == 0,
-          "wifi-connect (good psk) accepted");
+          "wifi-connect (good psk, empty ssid state) accepted");
+    pump(be, &st, 350, &worst);
+    CHECK(st.wifi == NETREC_WIFI_CONNECTING &&
+          strcmp(st.wifi_target_ssid, "Xiaomi_5G") == 0,
+          "empty-ssid connecting state keeps target SSID (no self-copy clobber)");
     CHECK(wait_until(be, &st, 8000, pred_up, &worst),
           "good psk -> WIFI_UP with an IP");
+    unsetenv("STUB_EMPTY_CONNECT_SSID");
+    unsetenv("STUB_CONNECT_DELAY");
     CHECK(strcmp(st.ssid, "Xiaomi_5G") == 0, "ssid updated (%s)", st.ssid);
     CHECK(strcmp(st.ip, "192.168.2.50") == 0, "ip from wifi.state (%s)",
           st.ip);

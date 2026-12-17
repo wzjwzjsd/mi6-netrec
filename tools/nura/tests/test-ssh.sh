@@ -15,8 +15,10 @@
 #   tools/nura/tests/test-ssh.sh              # full run
 #   NETREC_SSH_TEST_BUSYBOX=/path/busybox.static tools/nura/tests/test-ssh.sh
 #
-# Exit 0 = all tests passed.  No root, no network, no device, no /tmp writes
-# beyond a self-removed mktemp dir.
+# Exit 0 = no test failed (PASS + SKIP + FAIL = total case count).  Cases whose
+# optional dependency is missing (e.g. the image busybox `cryptpw` under qemu)
+# report SKIP and are NOT counted as PASS; only FAIL makes the run exit 1.
+# No root, no network, no device, no /tmp writes beyond a self-removed mktemp dir.
 set -u
 
 TESTS_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -33,10 +35,21 @@ TMPBASE=$(mktemp -d "${TMPDIR:-/tmp}/netrec-ssh-test.XXXXXX") || {
 trap 'rm -rf "$TMPBASE"' EXIT INT TERM HUP
 
 PASS=0
+SKIP=0
 FAIL=0
 FAILED=""
+SKIPPED=""
 
 ok() { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
+sk() {
+    SKIP=$((SKIP + 1))
+    SKIPPED="${SKIPPED}${1}, "
+    if [ -n "${2:-}" ]; then
+        printf 'SKIP  %s  (%s)\n' "$1" "$2"
+    else
+        printf 'SKIP  %s\n' "$1"
+    fi
+}
 bad() {
     FAIL=$((FAIL + 1))
     FAILED="${FAILED}${1}, "
@@ -49,8 +62,14 @@ t() {
     export CASE
     rm -rf "$CASE"
     mkdir -p "$CASE"
-    if ( "$_tf" ) >"$TMPBASE/.out" 2>"$TMPBASE/.err"; then
+    ( "$_tf" ) >"$TMPBASE/.out" 2>"$TMPBASE/.err"
+    _trc=$?
+    if [ "$_trc" -eq 0 ]; then
         ok "$_tn"
+    elif [ "$_trc" -eq 77 ]; then
+        # test case signalled "dependency missing": SKIP, never PASS
+        _treason=$(sed -n 's/^SKIP //p' "$TMPBASE/.out" "$TMPBASE/.err" 2>/dev/null | head -n 1)
+        sk "$_tn" "$_treason"
     else
         bad "$_tn"
         sed 's/^/      /' "$TMPBASE/.out" "$TMPBASE/.err" 2>/dev/null | head -n 40
@@ -216,8 +235,8 @@ case_code_leading_zero() {
 # 2/3. sha512 hash: image busybox cryptpw (and openssl fallback) must verify
 # ---------------------------------------------------------------------------
 case_busybox_hash() {
-    [ "$HAVE_BB" = 1 ] || { echo "SKIP busybox cryptpw not available"; return 0; }
-    [ "$HAVE_OPENSSL" = 1 ] || { echo "SKIP openssl not available"; return 0; }
+    [ "$HAVE_BB" = 1 ] || { echo "SKIP busybox cryptpw not available"; return 77; }
+    [ "$HAVE_OPENSSL" = 1 ] || { echo "SKIP openssl not available"; return 77; }
     setup_env
     run_setup || return 1
     _code=$(code_of)
@@ -230,7 +249,7 @@ case_busybox_hash() {
 }
 
 case_openssl_fallback() {
-    [ "$HAVE_OPENSSL" = 1 ] || { echo "SKIP openssl not available"; return 0; }
+    [ "$HAVE_OPENSSL" = 1 ] || { echo "SKIP openssl not available"; return 77; }
     setup_env
     rm -f "$CASE/bin/cryptpw"   # force the openssl path
     run_setup || return 1
@@ -486,7 +505,11 @@ t "ctl status: empty SSH_CODE when unknown" case_ctl_status_no_code
 t "library mode: sourced functions work, CLI does not run" case_library_mode
 t "integration: init/netrec-net wiring" case_integration_wiring
 
-printf '\n== %d passed, %d failed ==\n' "$PASS" "$FAIL"
+printf '\n== %d passed, %d skipped, %d failed (total %d) ==\n' \
+    "$PASS" "$SKIP" "$FAIL" "$((PASS + SKIP + FAIL))"
+if [ "$SKIP" -ne 0 ]; then
+    printf 'SKIPPED: %s\n' "${SKIPPED%, }"
+fi
 if [ "$FAIL" -ne 0 ]; then
     printf 'FAILED: %s\n' "${FAILED%, }"
     exit 1

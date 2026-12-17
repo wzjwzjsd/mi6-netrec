@@ -54,7 +54,7 @@ root 密码 `changeme`。R19 把密码改成“每次启动随机、只在本次
 tr -dc '0-9' </dev/urandom | head -c 6
 ```
 
-* 取的是**字符**而不是整数取模，所以 `001234` 这类前导 0 不会丢（测试
+* 取的是**字符**而不是整数取模，所以 `001357` 这类前导 0 不会丢（测试
   `test-ssh.sh` 用固定 urandom fixture 断言 `001357` 原样出现）；
 * 万一没有 `tr/head`，回退 `od -An -N4 -tu4 /dev/urandom` + `%06d` 补零；
 * 每次启动只生成一次：`/run/netrec.ssh.done`（boot 级 tmpfs）作标记，

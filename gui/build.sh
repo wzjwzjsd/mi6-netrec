@@ -12,7 +12,10 @@
 #                         ui_input() and asserts screen/backend transitions
 #   ./build.sh shell-probe backend test: drives backend_shell against
 #                         tests/fixtures/netrec-ctl-stub.sh and asserts the
-#                         Wi-Fi protocol / non-blocking polling (R18)
+#                         Wi-Fi protocol / non-blocking polling (R18), the
+#                         flash protocol/cancel/capture fixes (R22), verifies
+#                         the flash fixtures against the real netrec-ctl.sh and
+#                         runs the ctl misc/BCB + flash host tests
 #   ./build.sh all        host and aarch64
 #   ./build.sh clean
 #
@@ -143,14 +146,38 @@ shell_probe() {
     scratch="$(mktemp -d)"
     local objs
     objs=$(find build/host -name 'backend_*.o' | tr '\n' ' ')
+
+    echo "==> flash fixtures vs real scripts/netrec-ctl.sh"
+    sh tests/fixtures/gen-flash-fixtures.sh --check
+
+    echo "==> netrec-ctl.sh host tests (misc/BCB, flash, rollback, scan-images)"
+    sh tests/test-ctl-misc.sh
+    sh tests/test-ctl-flash.sh
+
     echo "==> building shell_wifi_probe"
     gcc -O1 -g -Iinclude -I. tests/shell_wifi_probe.c $objs \
         -o build/shell_wifi_probe
     echo "==> running shell_wifi_probe"
     NETREC_RUN="$scratch/run" build/shell_wifi_probe \
         tests/fixtures/netrec-ctl-stub.sh || rc=$?
+
+    echo "==> building shell_flash_probe"
+    gcc -O1 -g -Iinclude -I. tests/shell_flash_probe.c $objs \
+        -o build/shell_flash_probe
+    echo "==> running shell_flash_probe"
+    NETREC_RUN="$scratch/flash" build/shell_flash_probe \
+        tests/fixtures/netrec-ctl-stub.sh || rc=$?
+
     rm -rf "$scratch"
     return $rc
+}
+
+ctl_test() {
+    echo "==> flash fixtures vs real scripts/netrec-ctl.sh"
+    sh tests/fixtures/gen-flash-fixtures.sh --check
+    echo "==> netrec-ctl.sh host tests"
+    sh tests/test-ctl-misc.sh
+    sh tests/test-ctl-flash.sh
 }
 
 probe_ui() {
@@ -193,6 +220,7 @@ case "$cmd" in
     test)       test_launcher ;;
     probe)      probe_ui ;;
     shell-probe) shell_probe ;;
+    ctl-test)   ctl_test ;;
     all)        build_host; build_aarch64 ;;
     chroot)     chroot_probe ;;
     clean)      make clean; rm -rf "$SHOT_DIR" ;;

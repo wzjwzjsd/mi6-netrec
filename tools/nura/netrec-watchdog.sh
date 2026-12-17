@@ -1,30 +1,43 @@
 #!/bin/sh
 # Nura netrec recovery — safety watchdog.
 #
-# Armed by /init at boot. If wlan0 + static IP + sshd are not confirmed within
-# NETREC_TIMEOUT seconds (default 150), clear the Android BCB in the misc
-# partition (first 4 KiB, /dev/sda9 on sagit) and force-reboot into Android.
-# This is the recovery loop escape hatch for the "no USB, no fastboot" device:
-# a bad recovery image must never leave the phone unusable/unreachable.
+# Armed by /init at boot. If the recovery is not confirmed online within
+# NETREC_TIMEOUT seconds (default 240, see /etc/netrec/netrec.conf), clear the
+# Android BCB in the misc partition (first 4 KiB, /dev/sda9 on sagit) and
+# force-reboot into Android.  This is the recovery loop escape hatch for the
+# "no USB, no fastboot" device: a bad recovery image must never leave the
+# phone unusable/unreachable.
+#
+# "Online" (R23 P0-2) is netrec_is_online() from netrec-common.sh:
+#   * the ONLINE marker exists (/run/netrec.online, written by mark_online on
+#     the boot path and by netrec-wifi.sh after a successful GUI connect), OR
+#   * wlan0 has a usable IPv4 address AND sshd is listening (both required;
+#     a half-up network never disarms the watchdog).
+#
+# Host test hook: NETREC_ETC / NETREC_RUN override the /etc/netrec and /run
+# prefixes (see tools/nura/tests/test-runtime.sh).
 
 # shellcheck disable=SC1091
-. /etc/netrec/netrec-common.sh
+. "${NETREC_ETC:-/etc/netrec}/netrec-common.sh"
 # shellcheck disable=SC1091
-. /etc/netrec/netrec-devs.sh
-[ -r /run/netrec.devs ] && . /run/netrec.devs
+. "${NETREC_ETC:-/etc/netrec}/netrec-devs.sh"
+[ -r "${NETREC_RUN:-/run}/netrec.devs" ] && . "${NETREC_RUN:-/run}/netrec.devs"
 
 _waited=0
 while [ "$_waited" -lt "$NETREC_TIMEOUT" ]; do
-    if [ -f "$ONLINE" ]; then
-        log "watchdog: online confirmed after ${_waited}s, disarmed"
+    if netrec_is_online; then
+        log "watchdog: online confirmed after ${_waited}s (ONLINE marker or wlan0 IP + sshd), disarmed"
         exit 0
     fi
     sleep 2
     _waited=$((_waited + 2))
 done
-[ -f "$ONLINE" ] && exit 0
+if netrec_is_online; then
+    log "watchdog: online confirmed after ${_waited}s (ONLINE marker or wlan0 IP + sshd), disarmed"
+    exit 0
+fi
 
-log "WATCHDOG: no wlan0+IP+sshd after ${NETREC_TIMEOUT}s -> FALLBACK TO ANDROID"
+log "WATCHDOG: no online signal (ONLINE marker or wlan0 IP + sshd) after ${NETREC_TIMEOUT}s -> FALLBACK TO ANDROID"
 dump_dmesg
 _misc=${DEV_MISC:-$NETREC_MISC_FALLBACK}
 if [ -b "$_misc" ]; then

@@ -899,3 +899,57 @@ install -D -m644 gui/scripts/netrec.conf.example <initrd>/etc/netrec/netrec.conf
    init 加 respawn；GUI 退出时不必恢复 fbcon（直接 reboot）。
 7. 可选：`platform_drm.c`（无 fb0 时）/ WiFi 扫描选网页 / 镜像 md5 手动校验按钮 /
    屏幕亮度控制（`/sys/class/backlight`）。
+
+## 真机显示修复（2026-12-13）：命令模式 DSI 面板需要每帧 kickoff
+
+- 现象：GUI 进程正常、`/dev/fb0` 读回是完整 GUI，但手机实屏一直停在启动内核日志（第一次真机验收时也出现过“GUI 没启动”的错觉）。
+- 根因：msm8998 JDI R63452 是 **command-mode DSI** 面板；fbcon 未绑定时没有代码触发 MDP kickoff/atomic commit。LVGL 只 memcpy 到 fb0 映射内存，显示屏内部 GRAM 从不刷新，画面停留在最后的内核 console 帧。
+- 修复：`gui/src/platform/platform_fbdev.c` 的 `fbdev_present()` 每帧调用 `ioctl(fb_fd, FBIOPAN_DISPLAY, &var)`（xoffset/yoffset=0, activate=FB_ACTIVATE_NOW），走 `drm_fb_helper_pan_display()` → `drm_client_modeset_commit_locked()`，等价 fbcon 每次重绘的原子提交/刷屏。
+- 验证：热替换 aarch64 二进制后手机实屏立刻显示 GUI（用户现场确认），fb0 读回与实屏一致。
+
+## R22 审阅修复（2026-12-17，task-26）
+
+针对 `netrec-review.md` 的 GUI/ctl 条目修复（纯主机开发 + fixture，未操作手机）：
+
+- **P0-1 刷机协议统一**：`gui/src/backend_shell.c` 以 `netrec-ctl.sh` 的键为准解析
+  `state/percent/written/total/speed/image/dryrun/message/error`，同时兼容旧
+  `flash*` 别名；`eta=` 缺省时由剩余字节/速度推导（§4.3 的 flash 协议即新键）。
+  `gui/tests/fixtures/flash-status-*.txt` 由 `tests/fixtures/gen-flash-fixtures.sh`
+  **从真实 `scripts/netrec-ctl.sh` 生成**（`--check` 校验无漂移），覆盖
+  idle/running/done(dryrun+real)/error(missing image+dd 失败)/cancelled/legacy。
+  `flash-start` 失败时 ctl 在 stdout 打印 `state=error`+`error=` 并 exit 1。
+  done 页现在展示 ctl 的 `message=`（「试运行完成（未写入设备）」/「写入完成（未回读校验，请人工核对）」）。
+- **P1-8 中止**：新增 `NETREC_FLASH_CANCELLED`；ctl `flash-cancel` 写
+  `state=cancelled` + `message=已中止` 并保留进度、打印新状态；GUI 立即切到结果页
+  「已中止 / 写入已中止，未写入设备」，清空 error，停止进度轮询。
+- **P1-12 capture 退出码**：`netrec_cmd_capture()` 返回真实子进程退出码；
+  `-1` 传输/exec 错误、`-2` 超时（SIGKILL）、`-3` 输出溢出（SIGKILL，不再按成功返回）。
+  刷写启动/中止/重启/回滚/SSH/ADB/重连均检查失败：ctl 的 `error=`/`rollback_msg=`
+  优先展示（`action_error` 显示在恢复页与日志框），失败启动不再进入「写入中」。
+- **P1-13 异步轮询**：`status`（1 s）、`images`（5 s）、`log-tail`（1.5 s）、
+  `flash-status`（运行中 300 ms）与 `scan-images` 全部改为 `netrec_cmd_start()` +
+  `netrec_cmd_poll()` 异步任务（stdout 落 `$RUN/gui-<cmd>.out`）；通用队列串行，
+  flash-status 独立槽位；每个任务有硬超时（4/8/3/3/30 s），超时 kill 并保留旧状态。
+  初始快照也异步（首帧立即可绘）；`--dump-state` 通过 `backend_quiescent()` 等待初始快照。
+  实测（slow-ctl fixture）：修复前单次 `backend_poll()` 最坏 **1718 ms**（4 s 仅 3 次调用）；
+  修复后最坏 **1 ms**（同 fixture 下 594+ 次调用完成，状态/图片/flash 进度全部到达）。
+- **P1-14 重启到 Recovery**：ctl 按 `DEV_MISC`（`/run/netrec.devs`）→ `MISC_PART_DEV`
+  → `MISC_PART` → by-name/by-partlabel → sysfs 4 MiB 扫描（优先 cache/target 同 LUN）
+  → `$NETREC_MISC_FALLBACK` 解析并校验 4 MiB 尺寸；写前 probe 读 + 记录旧 BCB，写
+  4 KiB 全零 + `boot-recovery` 后回读校验；任一失败不重启并返回 error。
+  `tests/test-ctl-misc.sh` 26 项覆盖（含无 misc / 尺寸不符 / 回读不符拒绝重启）。
+- **P1-16 触摸 fd**：`platform_fbdev.c` 所有失败路径统一 `ts_close()`（close + `ts_fd=-1`），
+  警告文案改为「touch unavailable - running without touch input」；fb 打开失败也关 fd。
+- **P2**：`netrec_strcpy()` 增加 `dst==src` 保护（并改用 `memmove`），
+  `wifi_apply_connect_state()` 空 SSID 调用点改为条件拷贝。
+- **字体**：`tools/gen-fonts.sh` 把 `scripts/netrec-ctl.sh` 纳入 CJK 子集（277→286 字符，
+  新增 人/存/工/缺/扇/拒/绝 等），保证 ctl 的 error/message 文案无豆腐块；
+  5 个字体 C 重新生成。
+- **测试**（`./build.sh shell-probe`，226 项全 PASS）：11 项 fixture 实脚本校验 +
+  `test-ctl-misc.sh` 26 + `test-ctl-flash.sh` 71 + `shell_wifi_probe` 24 +
+  `shell_flash_probe` 94；`./build.sh probe` 30/30；`./build.sh test` 37/37。
+  另：`./build.sh ctl-test` 只跑 ctl 脚本三项测试。
+- **产物**：`gui/bin/netrec-gui-aarch64` = 2,022,496 B，md5
+  `30fe73d514b33bca7ccd7c75f18b34a6`，`cmp` 同步到 `tools/nura/netrec-gui`；
+  qemu `--version`/`--list-scenarios`(14) 通过。诊断/刷写完成/失败页回归截图存
+  `recon/r22-review-gui-shots/`（未随公开仓库发布）。

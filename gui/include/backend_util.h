@@ -7,8 +7,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* netrec_cmd_capture() result codes (R22):
+ *   0..255        child exit status (WEXITSTATUS) / 128+signal when killed
+ *   NETREC_CMD_ERR       -1  usage / fork / pipe / wait error (no child ran)
+ *   NETREC_CMD_TIMEOUT   -2  wall-clock timeout hit and child was SIGKILLed
+ *   NETREC_CMD_OVERFLOW  -3  output did not fit in the buffer; child killed
+ * Callers must treat any non-zero return as failure (the old code returned 0
+ * even when the child exited non-zero or was killed for overflow). */
+#define NETREC_CMD_ERR       (-1)
+#define NETREC_CMD_TIMEOUT   (-2)
+#define NETREC_CMD_OVERFLOW  (-3)
+
 /** Run argv and capture stdout (stderr discarded) into out; timeout_ms=0 waits
- *  forever.  Returns 0 on success, -1 on exec failure/timeout. */
+ *  forever.  Returns the child's exit status (>= 0) or one of the negative
+ *  NETREC_CMD_* error codes above.  `out` always holds whatever was read and
+ *  is NUL-terminated. */
 int netrec_cmd_capture(const char *const argv[], char *out, size_t outsz,
                        int timeout_ms);
 
@@ -42,7 +55,8 @@ long netrec_read_file(const char *path, char *buf, size_t bufsz);
 /** Keep only the last max_lines lines of text in out (in place copy). */
 void netrec_tail_lines(char *text, int max_lines);
 
-/** Safe string copy that always NUL-terminates. */
+/** Safe string copy that always NUL-terminates; self-copy is a no-op that
+ *  only guarantees termination (R22 P2). */
 void netrec_strcpy(char *dst, size_t dstsz, const char *src);
 
 /** Format bytes as a short human string: "39.7 MB". */

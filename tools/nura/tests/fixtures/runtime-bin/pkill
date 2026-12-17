@@ -1,0 +1,10 @@
+#!/bin/sh
+# fake pkill for tools/nura/tests/test-runtime.sh — never signals host procs.
+RT=${RT_STATE:-}
+[ -n "${RT_CALLS:-}" ] && printf 'pkill %s\n' "$*" >>"$RT_CALLS"
+if [ -n "$RT" ]; then
+    case "$*" in
+        *wpa_supplicant*) rm -f "$RT/wpa.running" ;;
+    esac
+fi
+exit 0

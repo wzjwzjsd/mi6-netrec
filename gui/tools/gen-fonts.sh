@@ -65,7 +65,9 @@ if [ ! -f "$ICON_FONT" ]; then
 fi
 
 # CJK glyph subset: every non-ASCII character the UI can display.
-SYMBOLS="$(python3 tools/extract_chars.py include/ui_strings.h src/ui.c src/backend_mock.c src/backend_shell.c 2>/dev/null || \
+# R22: backend_shell.c forwards error=/message= text from netrec-ctl.sh to the
+# UI, so the ctl script's own Chinese strings are part of the subset too.
+SYMBOLS="$(python3 tools/extract_chars.py include/ui_strings.h src/ui.c src/backend_mock.c src/backend_shell.c scripts/netrec-ctl.sh 2>/dev/null || \
            python3 tools/extract_chars.py include/ui_strings.h src/ui.c)"
 [ -n "$SYMBOLS" ] || die "no CJK glyphs extracted"
 echo "CJK glyph subset (${#SYMBOLS} chars): $SYMBOLS"

@@ -621,6 +621,30 @@ static void set_log(lv_obj_t *lbl, const char *text, int max_lines)
     lv_label_set_text(lbl, buf);
 }
 
+/* Same as set_log(), but appends the last action error as the newest line so
+ * a failed flash-start / cancel / reboot / rollback is visible in the log box
+ * (R22 P1-12). */
+static void set_log_err(lv_obj_t *lbl, const char *text, const char *err,
+                        int max_lines)
+{
+    char buf[NETREC_LOG_SIZE + 256];
+    size_t n;
+    if (!lbl)
+        return;
+    netrec_strcpy(buf, sizeof(buf), text && text[0] ? text : S_NO_LOG);
+    if (err && err[0]) {
+        n = strlen(buf);
+        if (n > 0 && buf[n - 1] != '\n' && n + 1 < sizeof(buf)) {
+            buf[n++] = '\n';
+            buf[n] = '\0';
+        }
+        if (n + strlen(err) < sizeof(buf))
+            snprintf(buf + n, sizeof(buf) - n, "%s", err);
+    }
+    netrec_tail_lines(buf, max_lines);
+    lv_label_set_text(lbl, buf);
+}
+
 /* One-line log label inside a scroll box. */
 static lv_obj_t *mk_log_label(lv_obj_t *box)
 {
@@ -2072,7 +2096,10 @@ static void refresh_diagnostics(ui_t *ui)
     set_text(ui->net_ip, st->ip[0] ? st->ip : S_DASH);
     set_text(ui->net_gw, st->gateway[0] ? st->gateway : S_DASH);
 
-    if (st->ssh_up)
+    if (st->ssh_up && st->ssh_code[0])
+        set_textf(ui->svc_ssh, S_SERVICE_SSH_CODE, S_ST_RUNNING, st->ssh_port,
+                  st->ssh_code);
+    else if (st->ssh_up)
         set_textf(ui->svc_ssh, S_SERVICE_SSH, S_ST_RUNNING, st->ssh_port);
     else
         set_text(ui->svc_ssh, S_ST_STOPPED);
@@ -2082,7 +2109,7 @@ static void refresh_diagnostics(ui_t *ui)
     else
         set_text(ui->svc_adb, S_ST_STOPPED);
 
-    set_log(ui->diag_log, st->log_tail, 5);
+    set_log_err(ui->diag_log, st->log_tail, st->action_error, 5);
 
     /* disabled buttons keep their label but lose the accent color */
     style_button(ui->btn_ssh, BTN_TONAL, !st->ssh_up);
@@ -2235,25 +2262,38 @@ static void refresh_flash_running(ui_t *ui)
         set_textf(ui->fl_eta, S_ETA, st->flash_eta_s);
     else
         set_text(ui->fl_eta, S_DASH);
-    set_log(ui->fl_runlog, st->log_tail, 8);
+    set_log_err(ui->fl_runlog, st->log_tail, st->action_error, 8);
 }
 
 static void refresh_flash_result(ui_t *ui)
 {
     const netrec_state_t *st = ui->st;
     char written[32], total[32], speed[32];
-    char buf[128];
+    char buf[512];
     int done = (st->flash == NETREC_FLASH_DONE);
+    int cancelled = (st->flash == NETREC_FLASH_CANCELLED);
 
     if (done) {
         char size_str[32];
+        char meta[128];
         lv_label_set_text(ui->fl_res_icon, ICON_CHECK_CIRCLE);
         circle_set_color(ui->fl_res_circle, C_GREEN_BG);
         lv_obj_set_style_text_color(ui->fl_res_icon, col(C_GREEN_L), 0);
         netrec_fmt_size(st->flash_total, size_str, sizeof(size_str));
-        snprintf(buf, sizeof(buf), S_IMAGE_META,
+        snprintf(meta, sizeof(meta), S_IMAGE_META,
                  st->flash_image[0] ? st->flash_image : S_DASH, size_str);
+        /* show the ctl's message (dry-run vs real write, readback warning) */
+        if (st->flash_msg[0])
+            snprintf(buf, sizeof(buf), "%s\n%s", meta, st->flash_msg);
+        else
+            netrec_strcpy(buf, sizeof(buf), meta);
         set_text(ui->fl_res_msg, buf);
+    } else if (cancelled) {
+        lv_label_set_text(ui->fl_res_icon, ICON_WARNING);
+        circle_set_color(ui->fl_res_circle, C_YELLOW_BG);
+        lv_obj_set_style_text_color(ui->fl_res_icon, col(C_YELLOW_L), 0);
+        set_text(ui->fl_res_msg, st->flash_msg[0] ? st->flash_msg
+                                                  : S_FLASH_CANCELLED);
     } else {
         lv_label_set_text(ui->fl_res_icon, ICON_ERROR);
         circle_set_color(ui->fl_res_circle, C_RED_BG);
@@ -2269,7 +2309,7 @@ static void refresh_flash_result(ui_t *ui)
     netrec_fmt_speed(st->flash_speed_bps, speed, sizeof(speed));
     set_text(ui->fl_res_speed, speed);
     set_text(ui->fl_res_target, st->target_part[0] ? st->target_part : S_DASH);
-    set_log(ui->fl_res_log, st->log_tail, 8);
+    set_log_err(ui->fl_res_log, st->log_tail, st->action_error, 8);
 }
 
 static void refresh_flash(ui_t *ui)
@@ -2293,6 +2333,12 @@ static void refresh_flash(ui_t *ui)
     case NETREC_FLASH_ERROR:
         set_text(pg->title, S_FLASH_ERROR);
         set_text(pg->subtitle, S_FLASH_FAIL_SUB);
+        flash_show_panel(ui, ui->fl_result, 2);
+        refresh_flash_result(ui);
+        break;
+    case NETREC_FLASH_CANCELLED:
+        set_text(pg->title, S_FLASH_CANCELLED);
+        set_text(pg->subtitle, S_FLASH_CANCEL_SUB);
         flash_show_panel(ui, ui->fl_result, 2);
         refresh_flash_result(ui);
         break;
@@ -2330,11 +2376,19 @@ static void refresh_restore(ui_t *ui)
              st->rollback_available ? S_REST_AVAIL : S_REST_UNAVAIL,
              st->rollback_available ? C_GREEN_BG : C_RED_BG,
              st->rollback_available ? C_GREEN_L : C_RED_L);
-    if (st->rollback_running)
+    if (st->rollback_running) {
         set_text(ui->rs_msg, S_REST_ROLLBACK_RUN);
-    else
+    } else if (st->action_error[0]) {
+        set_text(ui->rs_msg, st->action_error);
+    } else {
         set_text(ui->rs_msg, st->rollback_msg[0] ? st->rollback_msg
                                                  : S_REST_MSG_IDLE);
+    }
+    lv_obj_set_style_text_color(ui->rs_msg,
+                                col((st->action_error[0] && !st->rollback_running)
+                                        ? C_RED_L
+                                        : C_TEXT_2),
+                                0);
 }
 
 static void refresh_settings(ui_t *ui)

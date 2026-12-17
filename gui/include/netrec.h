@@ -55,7 +55,8 @@ typedef enum {
     NETREC_FLASH_ARMED,     /* confirmation panel shown, not started yet   */
     NETREC_FLASH_RUNNING,   /* dd in progress                              */
     NETREC_FLASH_DONE,      /* finished and verified                       */
-    NETREC_FLASH_ERROR      /* failed / aborted                            */
+    NETREC_FLASH_ERROR,     /* failed                                      */
+    NETREC_FLASH_CANCELLED  /* aborted by the user (R22: flash-cancel)     */
 } netrec_flash_t;
 
 typedef enum {
@@ -120,6 +121,7 @@ typedef struct {
     int  wifi_signal;           /* 0..100, -1 = unknown                       */
     int  ssh_up, adb_up;
     int  ssh_port, adb_port;
+    char ssh_code[8];           /* per-boot 6-digit SSH login code (R19)      */
 
     /* --- configured (settings page) ---------------------------------- */
     char cfg_ssid[64];
@@ -167,6 +169,7 @@ typedef struct {
 
     /* --- misc ------------------------------------------------------------ */
     char log_tail[NETREC_LOG_SIZE];
+    char action_error[160];      /* last user action failed (R22)             */
     uint32_t uptime_s;
     uint32_t tick;
 } netrec_state_t;
@@ -180,6 +183,10 @@ void backend_destroy(netrec_backend_t *b);
 
 /* Refresh st from the environment.  Called periodically by main(). */
 void backend_poll(netrec_backend_t *b, netrec_state_t *st);
+
+/* Non-blocking check: 1 = no background refresh/action job is in flight
+ * (used by --dump-state and tests to wait for the initial snapshot). */
+int  backend_quiescent(netrec_backend_t *b);
 
 /* Fire a user action.  Returns 0 on success, negative on error. */
 int  backend_action(netrec_backend_t *b, netrec_state_t *st,

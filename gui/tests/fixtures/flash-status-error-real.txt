@@ -1,0 +1,7 @@
+state=error
+percent=0
+written=0
+total=8388608
+image=test-recovery.img
+dryrun=0
+error=dd 写入失败（offset 0）

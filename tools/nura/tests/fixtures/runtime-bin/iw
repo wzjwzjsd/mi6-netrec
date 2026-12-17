@@ -1,0 +1,55 @@
+#!/bin/sh
+# fake iw for tools/nura/tests/test-runtime.sh.
+# `iw dev <if> link` reports Connected only when the supplicant's current
+# config (recorded by fake wpa_supplicant in $RT_STATE/wpa.conf) has an SSID
+# listed in FAKE_GOOD_SSIDS and the supplicant is "running".
+set -u
+RT=${RT_STATE:?RT_STATE not set}
+[ -n "${RT_CALLS:-}" ] && printf 'iw %s\n' "$*" >>"$RT_CALLS"
+iface=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        dev) iface=${2:-}; shift 2 ;;
+        *) break ;;
+    esac
+done
+cmd=${1:-}
+case "$cmd" in
+    link)
+        ssid=""
+        if [ -f "$RT/wpa.running" ] && [ -f "$RT/wpa.conf" ]; then
+            ssid=$(awk '
+                /^[[:space:]]*ssid=/ {
+                    v = $0
+                    sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v)
+                    sub(/[[:space:]]*$/, "", v)
+                    if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+                    print v
+                    exit
+                }' "$(cat "$RT/wpa.conf" 2>/dev/null)" 2>/dev/null)
+        fi
+        if [ -n "$ssid" ]; then
+            for _g in ${FAKE_GOOD_SSIDS:-MyRouter-2.4G MyRouter-5G}; do
+                if [ "$_g" = "$ssid" ]; then
+                    printf 'Connected to aa:bb:cc:dd:ee:01\n\tSSID: %s\n\tfreq: 2412\n\tsignal: -45 dBm\n' "$ssid"
+                    exit 0
+                fi
+            done
+        fi
+        echo "Not connected."
+        exit 0
+        ;;
+    scan)
+        printf 'BSS aa:bb:cc:dd:ee:01(on %s)\n\tfreq: 2412\n\tsignal: -45.00 dBm\n\tSSID: %s\n' \
+            "$iface" "${FAKE_PREV_SSID:-HomeNet}"
+        exit 0
+        ;;
+    info)
+        printf 'Interface %s\n' "$iface"
+        exit 0
+        ;;
+    *)
+        echo "fake iw: unsupported [$cmd]" >&2
+        exit 1
+        ;;
+esac

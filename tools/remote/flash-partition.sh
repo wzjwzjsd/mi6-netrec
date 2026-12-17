@@ -5,6 +5,8 @@
 # 设计红线（Nura recovery 已联网后从主机远程使用）：
 #   * **默认 dry-run**：只做只读前置检查 + 打印将要执行的命令，绝不写设备；
 #   * 只有显式 `--execute`（且终端输入确认，或 `--yes`）才真正 dd；
+#   * `--dry-run` 可显式传入（默认本来就是 dry-run）；与 `--execute` 互斥，
+#     同时给出按用法错误处理（rc=2），不写设备；
 #   * **显式确认目标分区**：`--partition <name>` 必填；默认只允许 recovery；
 #     boot/system 属关键分区，必须再加 `--allow-critical`；其余分区（misc/
 #     persist/modem/cache/userdata…）**硬禁止**（脚本里有分级白名单）；
@@ -44,7 +46,11 @@ RC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=remote-common.sh
 . "$RC_DIR/remote-common.sh"
 
-usage() { sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() {
+    # 打印文件头注释（到第二条分隔线为止），不把代码行混进 --help
+    awk 'NR==1{next} /^# =====/{c++; if(c==1){next} exit} {sub(/^# ?/,""); print}' "${BASH_SOURCE[0]}"
+    exit 2
+}
 
 IMAGE=""
 PARTITION=""
@@ -52,6 +58,7 @@ EXPECTED_MD5=""
 STREAM=0
 NO_UPLOAD=0
 EXECUTE=0
+DRY_RUN_FLAG=0
 ASSUME_YES=0
 ALLOW_CRITICAL=0
 ALLOW_ANY_IMAGE=0
@@ -75,6 +82,7 @@ while [ $# -gt 0 ]; do
         --stream)           STREAM=1; shift ;;
         --no-upload)        NO_UPLOAD=1; shift ;;
         --execute)          EXECUTE=1; shift ;;
+        --dry-run)          DRY_RUN_FLAG=1; shift ;;
         --yes)              ASSUME_YES=1; shift ;;
         --allow-critical)   ALLOW_CRITICAL=1; shift ;;
         --allow-any-image)  ALLOW_ANY_IMAGE=1; shift ;;
@@ -98,6 +106,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$DRY_RUN_FLAG" = "1" ] && [ "$EXECUTE" = "1" ]; then
+    rc_say "错误：--dry-run 与 --execute 互斥（默认即 dry-run；--execute 才写设备），请二选一"
+    usage
+fi
 if [ "$EXECUTE" = "1" ]; then DRY_RUN=0; else DRY_RUN=1; fi
 
 # 设备侧回滚源默认路径：recovery 用 /cache/recovery-orig.img；其它分区用
@@ -156,7 +168,7 @@ rc_ok "目标分区 $PARTITION（tier=$TIER，$P_SIZE B = $(rc_hsize "$P_SIZE")�
 # 2. 连接 recovery + 能力
 # ===========================================================================
 rc_step "2/8 连接 recovery"
-rc_connect || exit 1
+rc_connect || rc_die "连接 recovery 失败（未写任何分区）" 1
 rc_print_remote_info
 rc_feat md5sum || rc_die "设备侧缺少 md5sum（完整性校验无法进行）" 1
 rc_feat dd || rc_die "设备侧缺少 dd" 1
@@ -174,30 +186,30 @@ rc_step "3/8 分区发现与目标校验"
 if ! rc_discover; then
     rc_bad "分区发现失败: $RC_DISCOVER_ERR"
     rc_info "排障：ssh 进去看 'ls /sys/class/block'、'cat /proc/mounts'、'netrec-ctl status'"
-    rc_info "逃生口：NETREC_DEV_${PARTITION^^}=/dev/sdXN 强制指定（仍会校验尺寸）"
-    exit 1
+    rc_info "逃生口：NETREC_DEV_${PARTITION^^}=/dev/sdXN 强制指定（仍会校验尺寸与冲突/重叠）"
+    rc_die "拒绝写入：目标分区未能安全识别（未写任何分区）" 1
 fi
 TARGET_DEV="${RC_TGT_DEV[$PARTITION]:-}"
 if [ -z "$TARGET_DEV" ]; then
     rc_bad "未在设备上找到 $PARTITION 分区"
     rc_print_targets
-    rc_info "逃生口：NETREC_DEV_${PARTITION^^}=/dev/sdXN"
-    exit 1
+    rc_info "逃生口：NETREC_DEV_${PARTITION^^}=/dev/sdXN（仍会校验尺寸与冲突/重叠）"
+    rc_die "拒绝写入：未找到目标分区 $PARTITION（未写任何分区）" 1
 fi
 ACT_SECTORS="${RC_PART_SECTORS["${TARGET_DEV#/dev/}"]:-0}"
 ACT_SIZE=$((ACT_SECTORS * 512))
 rc_ok "目标设备 $TARGET_DEV（发现尺寸 $ACT_SIZE B）"
 if [ "$ACT_SIZE" != "$P_SIZE" ]; then
     rc_bad "分区尺寸与预期不符：设备 $ACT_SIZE B ≠ 表 $P_SIZE B → 拒绝写入（防止写错设备）"
-    exit 1
+    rc_die "拒绝写入：分区尺寸与预期不符（未写任何分区）" 1
 fi
 if rc_part_mounted "$TARGET_DEV"; then
     rc_bad "目标分区当前已挂载（${RC_MOUNTS[$TARGET_DEV]:-?}），拒绝在线写挂载中的分区"
-    exit 1
+    rc_die "拒绝写入：目标分区已挂载（未写任何分区）" 1
 fi
 rc_ok "尺寸校验通过、目标未挂载"
 if [ "$TIER" = "critical" ] && [ -n "${RC_TGT_DEV[recovery]:-}" ] && [ "${RC_TGT_DEV[recovery]}" = "$TARGET_DEV" ]; then
-    rc_bad "内部错误：recovery 设备与关键分区相同，终止" 1
+    rc_die "内部错误：recovery 设备与关键分区相同，终止（未写任何分区）" 1
 fi
 
 # ===========================================================================
@@ -293,9 +305,13 @@ case "$PARTITION" in
 esac
 [ "$IMG_TYPE" != "auto" ] && WANT_KIND="$IMG_TYPE"
 if [ "$IMG_KIND" = "sparse" ]; then
-    rc_bad "镜像是 Android sparse 格式，不能直接 dd（需先 simg2img 转 raw）"
-    rc_info "  simg2img system.sparse.img system.raw.img  # 再 --stream 刷 raw"
-    [ "$FORCE_IMAGE" != "1" ] && exit 1
+    if [ "$FORCE_IMAGE" = "1" ]; then
+        rc_warn "镜像是 Android sparse 格式（--force-image 已放行；直接 dd 通常不可用）"
+    else
+        rc_bad "镜像是 Android sparse 格式，不能直接 dd（需先 simg2img 转 raw）"
+        rc_info "  simg2img system.sparse.img system.raw.img  # 再 --stream 刷 raw"
+        rc_die "拒绝写入：sparse 镜像需先转换为 raw（未写任何分区）" 1
+    fi
 fi
 if [ "$WANT_KIND" != "any" ] && [ "$IMG_KIND" != "$WANT_KIND" ]; then
     if [ "$FORCE_IMAGE" = "1" ]; then
@@ -307,7 +323,7 @@ if [ "$WANT_KIND" != "any" ] && [ "$IMG_KIND" != "$WANT_KIND" ]; then
             ext4)    rc_info "system 必须是 raw ext4 镜像（magic 53ef）；sparse 需 simg2img 转换" ;;
         esac
         rc_info "确认无误可加 --force-image 跳过此检查"
-        exit 1
+        rc_die "拒绝写入：镜像类型不符（未写任何分区）" 1
     fi
 fi
 [ "$WANT_KIND" != "any" ] && rc_ok "镜像类型 $IMG_KIND 符合 $PARTITION 要求"
@@ -337,7 +353,7 @@ if [ -z "$EXPECTED_MD5" ]; then
     else
         rc_bad "execute 必须提供 --expected-md5 或设备侧 $DEVICE_IMAGE.md5 边车"
         rc_info "put-file.sh 成功后会写边车；也可手工: echo '<md5>  <file>' > /cache/images/x.img.md5"
-        exit 1
+        rc_die "拒绝写入：execute 缺少 expected-md5（未写任何分区）" 1
     fi
 fi
 if [ -n "$EXPECTED_MD5" ]; then
@@ -365,30 +381,65 @@ DEV_BACKUP_MD5=""
 DEV_BACKUP_SIZE=0
 HOST_BACKUP=""          # 主机备份路径
 HOST_BACKUP_MD5=""
+HOST_BACKUP_SIZE=0
+BACKUP_BAD=0            # 1 = 发现回滚源但尺寸/清单 md5 校验失败（拒绝写入）
 
 if rc_remote_stat "$BACKUP_DEV" 2>/dev/null && [ "$RC_ST_ISREG" = "1" ]; then
     DEV_BACKUP="$BACKUP_DEV"
     DEV_BACKUP_SIZE="$RC_ST_SIZE"
-    if rc_remote_md5 "$DEV_BACKUP"; then DEV_BACKUP_MD5="$RC_MD5"; fi
-    rc_ok "设备侧回滚源 $DEV_BACKUP（$(rc_hsize "$DEV_BACKUP_SIZE")${DEV_BACKUP_MD5:+, md5=$DEV_BACKUP_MD5}）"
+    if [ "$DEV_BACKUP_SIZE" != "$P_SIZE" ]; then
+        rc_bad "设备回滚源尺寸不符：$DEV_BACKUP = $DEV_BACKUP_SIZE B ≠ 分区 $P_SIZE B（备份截断/文件错误，不能作为回滚源）"
+        DEV_BACKUP=""; DEV_BACKUP_SIZE=0
+        BACKUP_BAD=1
+    else
+        if rc_remote_md5 "$DEV_BACKUP"; then DEV_BACKUP_MD5="$RC_MD5"; fi
+        rc_ok "设备侧回滚源 $DEV_BACKUP（$(rc_hsize "$DEV_BACKUP_SIZE")${DEV_BACKUP_MD5:+, md5=$DEV_BACKUP_MD5}）"
+    fi
 fi
+BACKUP_HOST_EXPLICIT=0
 if [ -n "$BACKUP_HOST" ]; then
     [ -f "$BACKUP_HOST" ] || rc_die "--backup-host 不存在: $BACKUP_HOST" 1
     HOST_BACKUP="$BACKUP_HOST"
+    BACKUP_HOST_EXPLICIT=1
 else
     HOST_BACKUP="$(rc_backup_host_file "$PARTITION" || true)"
 fi
 if [ -n "$HOST_BACKUP" ]; then
     if [ -f "$HOST_BACKUP" ]; then
-        HOST_BACKUP_MD5="$(rc_backup_md5 "$PARTITION" 2>/dev/null || true)"
-        if [ -z "$HOST_BACKUP_MD5" ]; then
+        HOST_BACKUP_SIZE="$(rc_host_size "$HOST_BACKUP")"
+        if [ "$HOST_BACKUP_SIZE" != "$P_SIZE" ]; then
+            rc_bad "主机回滚源尺寸不符：$HOST_BACKUP = ${HOST_BACKUP_SIZE:-?} B ≠ 分区 $P_SIZE B（备份截断/文件错误，不能作为回滚源）"
+            HOST_BACKUP=""; HOST_BACKUP_SIZE=0; HOST_BACKUP_MD5=""
+            BACKUP_BAD=1
+        elif [ "$BACKUP_HOST_EXPLICIT" = "1" ]; then
+            # 显式 --backup-host：以文件实际内容 md5 为准
             HOST_BACKUP_MD5="$(rc_host_md5 "$HOST_BACKUP")"
+        else
+            HOST_BACKUP_MD5="$(rc_backup_md5 "$PARTITION" 2>/dev/null || true)"
+            if [ -z "$HOST_BACKUP_MD5" ]; then
+                HOST_BACKUP_MD5="$(rc_host_md5 "$HOST_BACKUP")"
+            elif [ "$P_SIZE" -le 134217728 ]; then
+                # 小备份（<=128 MiB）直接复核文件实际 md5，防止“清单正确但文件损坏/截断”
+                ACT_HOST_MD5="$(rc_host_md5 "$HOST_BACKUP")"
+                if [ "$ACT_HOST_MD5" != "$HOST_BACKUP_MD5" ]; then
+                    rc_bad "主机回滚源 md5 与清单不一致：文件 $ACT_HOST_MD5 ≠ 清单 $HOST_BACKUP_MD5（备份损坏/清单过期）"
+                    HOST_BACKUP=""; HOST_BACKUP_SIZE=0; HOST_BACKUP_MD5=""
+                    BACKUP_BAD=1
+                fi
+            else
+                rc_info "主机备份 $(rc_hsize "$P_SIZE") 较大，跳过全量 md5 复核（清单 md5 用于回滚 --expected-md5）"
+            fi
         fi
-        rc_ok "主机备份 $HOST_BACKUP（$(rc_hsize "$(rc_host_size "$HOST_BACKUP")")${HOST_BACKUP_MD5:+, md5=$HOST_BACKUP_MD5}）"
+        if [ -n "$HOST_BACKUP" ]; then
+            rc_ok "主机备份 $HOST_BACKUP（$(rc_hsize "$HOST_BACKUP_SIZE")${HOST_BACKUP_MD5:+, md5=$HOST_BACKUP_MD5}）"
+        fi
     else
         rc_warn "主机备份路径不存在: $HOST_BACKUP"
         HOST_BACKUP=""
     fi
+fi
+if [ "$BACKUP_BAD" = "1" ]; then
+    rc_die "回滚源尺寸/md5 校验失败：拒绝写入（备份必须与分区 $P_SIZE B 等大且内容可校验，否则回滚可能半写）" 1
 fi
 [ -n "$BACKUP_MD5" ] && rc_ok "显式回滚 md5: $BACKUP_MD5（来源未校验，仅记录）"
 
@@ -521,8 +572,7 @@ printf '%s\n' "$ROLLBACK_HINT" | sed 's/^/        /'
 
 if [ "$PRINT_ROLLBACK" = "1" ]; then
     rc_ok "--print-rollback：以上为回滚命令，未写设备"
-    rc_summary
-    exit 0
+    if rc_summary; then exit 0; else exit 1; fi
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -543,8 +593,7 @@ if [ "$DRY_RUN" = "1" ]; then
         fi
     fi
     rc_ok "dry-run 通过：所有前置检查 OK，未写设备"
-    rc_summary
-    exit 0
+    if rc_summary; then exit 0; else exit 1; fi
 fi
 
 # ===========================================================================
@@ -556,7 +605,7 @@ if [ "$ASSUME_YES" != "1" ]; then
         rc_warn "即将把 $(rc_hsize "$IMG_SIZE") 写入 $PARTITION ($TARGET_DEV)"
         printf '请在终端输入 "FLASH %s" 确认：' "$PARTITION"
         read -r ans
-        [ "$ans" = "FLASH $PARTITION" ] || { rc_bad "确认字符串不匹配，已取消"; exit 4; }
+        [ "$ans" = "FLASH $PARTITION" ] || rc_die "确认字符串不匹配，已取消（未写任何分区）" 4
     else
         rc_die "--execute 在非交互环境必须加 --yes（安全确认）" 4
     fi
@@ -661,16 +710,22 @@ printf '%s\n' "$HIST_LINE" | rc_remote_append_file "$R_FLASH_HISTORY" 2>/dev/nul
 
 if [ "$READBACK_OK" != "1" ]; then
     if [ "$AUTO_ROLLBACK" = "1" ] && [ -n "$DEV_BACKUP" ] && [ -n "$DEV_BACKUP_MD5" ]; then
-        rc_warn "--auto-rollback：用设备备份 $DEV_BACKUP 自动回滚..."
-        if rc_remote_flash_file "$DEV_BACKUP" "$TARGET_DEV" && \
-           rc_remote_readback_md5 "$TARGET_DEV" "$DEV_BACKUP_SIZE" && \
-           [ "$RC_RB_MD5" = "$DEV_BACKUP_MD5" ]; then
-            rc_ok "自动回滚完成并校验通过（$DEV_BACKUP_MD5）"
-            rc_info "设备已回到写入前状态；请检查镜像/分区后重试"
-            rc_summary
-            exit 5
+        # 回滚前再次确认备份尺寸 == 分区尺寸；回读必须按整分区 P_SIZE 读，
+        # 不能用备份自身大小 DEV_BACKUP_SIZE（截断备份会“半写却报回滚通过”）。
+        if [ "$DEV_BACKUP_SIZE" != "$P_SIZE" ]; then
+            rc_bad "自动回滚拒绝：备份尺寸 ${DEV_BACKUP_SIZE} B ≠ 分区 $P_SIZE B（备份截断/异常，拒绝半写回滚）"
+        else
+            rc_warn "--auto-rollback：用设备备份 $DEV_BACKUP 自动回滚..."
+            if rc_remote_flash_file "$DEV_BACKUP" "$TARGET_DEV" && \
+               rc_remote_readback_md5 "$TARGET_DEV" "$P_SIZE" && \
+               [ "$RC_RB_MD5" = "$DEV_BACKUP_MD5" ]; then
+                rc_ok "自动回滚完成并校验通过（整分区 $P_SIZE B 回读 md5=$DEV_BACKUP_MD5）"
+                rc_info "设备已回到写入前状态；请检查镜像/分区后重试"
+                rc_summary
+                exit 5
+            fi
+            rc_bad "自动回滚失败 → 需要人工回滚（见下）"
         fi
-        rc_bad "自动回滚失败 → 需要人工回滚（见下）"
     elif [ "$AUTO_ROLLBACK" = "1" ]; then
         rc_warn "--auto-rollback 跳过：回滚源在主机上（非设备驻留），请手工执行下方命令"
     fi
@@ -692,5 +747,4 @@ elif [ "$PARTITION" = "system" ]; then
     rc_info "下一步：重启进 Android 验证 system；失败则从 recovery 流式回滚 system"
 fi
 rc_say "$ROLLBACK_HINT"
-rc_summary
-exit 0
+if rc_summary; then exit 0; else exit 1; fi

@@ -11,8 +11,9 @@ This repository is the **sanitized public export** of R20, delivered as three co
 no old history: initial `2849c68` = source repo `bb7aa6e` (R18 state); the second commit
 `2318c55` adds source repo `af3a85a` (**R19: a random 6-digit SSH login code per boot +
 parallel sessions + `ssh-parallel.sh`**); the third commit adds this bilingual README (and
-`DESCRIPTION.txt`). The **2026-12-17 review fixes** are a later commit — see
-[§10](#10-2026-12-17-review-fixes) and [AUDIT.md](AUDIT.md) for the exact commit/file counts.
+`DESCRIPTION.txt`). The **2026-12-17 review fixes** follow as three `docs:` commits
+(`9472dfd`, `0d2feb4`, `08747f6`) plus the source-sync commit — see
+[§10](#10-2026-12-17-review-fixes) and [AUDIT.md](AUDIT.md) for exact commit/file counts.
 The export is source-only: it **does not contain** recovery image builds, device
 backups/partition tables/dumps, third-party binaries, keys, logs or local paths, and build
 inputs (Nura/pmOS APKs, Alpine packages) must be supplied by the user. See
@@ -58,7 +59,7 @@ misc BCB and returns to Android.
 | Item | Status |
 |---|---|
 | recovery image build | ✅ `tools/build-nura-recovery.sh` reproducible (fixed mtime + `gzip -9n`; two consecutive builds give the same md5) |
-| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom; host suites: `test-wifi.sh` 22/22, `test-ssh.sh` 17 (SKIP-aware), `test-runtime.sh` 15/15, `test-build-script.sh` 6/6, `build-nura-recovery.sh --selftest` 12/12; `selftest-host.sh` reports 44/46 on the current firmware-free image — the 2 failures are known stale assertions (misc path; in-ramdisk `mba.mbn`), recorded in the review notes |
+| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom; host suites: `test-wifi.sh` 22/22, `test-ssh.sh` 17 (SKIP-aware), `test-runtime.sh` 15/15, `test-build-script.sh` 6/6, `build-nura-recovery.sh --selftest` 12/12; `selftest-host.sh` passes 49/49 on the current firmware-free image (the two former stale assertions — misc `<dev>/sda9` path and in-ramdisk `mba.mbn` — were fixed in the 2026-12-17 review) |
 | real-device boot | ✅ Nura recovery really boots from the recovery slot; fbcon auto-unbound, touch (Synaptics S3330) works |
 | network | ✅ Wi-Fi association succeeds (example open-network config), static IP online, default route/DNS work |
 | SSH | ✅ dropbear on 22/2222, passwordless root public-key login; logs, screenshots and file transfers work remotely (verified on device) |
@@ -130,7 +131,7 @@ cd gui
 ./build.sh host              # -> bin/netrec-gui-host (gcc + SDL2)
 ./build.sh shots             # 14 screen screenshots (optional, needs ffmpeg for the contact sheet)
 ./build.sh aarch64           # -> bin/netrec-gui-aarch64 (clang + static musl)
-./build.sh test              # launcher touch-detection test
+./build.sh test              # launcher touch-detection test (37 cases)
 ./build.sh probe             # UI click-path smoke test (30 PASS)
 ./build.sh shell-probe       # backend_shell Wi-Fi/flash protocol + non-blocking tests (226 checks)
 ./build.sh ctl-test          # R22: flash/ctl fixtures + two ctl host tests only
@@ -298,13 +299,14 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 
 Fixes for the external code review (`netrec-review.md`, 2026-12-17). Code/script fixes were
 implemented in the private source repo by R22 (GUI/ctl), R23 (runtime/build) and R24
-(remote/flash) and are synced into this public repo by the review-fix commit; documentation
-and tool fixes are in this README/docs commit (R25).
+(remote/flash), committed there as `90cf654`, and are synced into this public repo by the
+source-sync commit; documentation and tool fixes are in the three `docs:` commits (R25).
 
-> Commit references: R25 docs/README commits = the three `docs:` commits after `0176249` in
-> `git log`; source-sync / review-fix commit = **`<to be filled by lead>`**. File lists below
-> identify every touched path; file counts in [AUDIT.md](AUDIT.md) are updated for the
-> current state.
+> Commit references: R25 docs/README commits = the three `docs:` commits after `0176249`
+> (`9472dfd`, `0d2feb4`, `08747f6`); source-sync / review-fix commit = **`<pending-sync-sha>`**
+> (source repo R22–R25 fixes = `90cf654`; the final commit only records this SHA so it stays
+> reachable in history). File lists below identify every touched path; file counts in
+> [AUDIT.md](AUDIT.md) are current for this commit (`185` files / `8` commits).
 
 ### P0
 
@@ -349,7 +351,7 @@ and tool fixes are in this README/docs commit (R25).
 | P2-7 | bashism `${NETREC_SSH_PORTS// / or }` in a POSIX-claimed script | replaced with POSIX shell | `tools/nura/netrec-net.sh` |
 | P2-8 | self-copy `memcpy(dst, src, n)` when SSID empty | self-copy guarded | `gui/src/backend_shell.c` |
 | P2-9 | capture buffer overflow SIGKILLed children and returned success | explicit overflow error returned to callers | `gui/src/backend_util.c` |
-| P2-10 | `selftest-host.sh` `sh -n` list incomplete; no build-time syntax gate | selftest syntax list completed; build-time `sh -n` gate added; new host suites `test-runtime.sh` (15) and `test-build-script.sh` (6) cover the R23 runtime/build fixes | `tools/remote/selftest.sh`, `tools/build-nura-recovery.sh`, `tools/nura/tests/test-runtime.sh`, `tools/nura/tests/test-build-script.sh` |
+| P2-10 | `selftest-host.sh` `sh -n` list incomplete; no build-time syntax gate | selftest syntax list completed; build-time `sh -n` gate added; new host suites `test-runtime.sh` (15) and `test-build-script.sh` (6) cover the R23 runtime/build fixes; the two stale `selftest-host.sh` assertions were also fixed (now 49/49) | `tools/remote/selftest.sh`, `tools/build-nura-recovery.sh`, `tools/nura/tests/test-runtime.sh`, `tools/nura/tests/test-build-script.sh` |
 
 Not changed by design: the Wi-Fi line protocol itself (documented limitation), and the
 external behaviour of the `--execute`-guarded flashing flows.

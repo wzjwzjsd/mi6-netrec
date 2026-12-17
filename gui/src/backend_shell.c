@@ -14,11 +14,20 @@
  *   images        (dir scan + cached md5)               ~5 s / on demand
  *   log-tail      (last lines of the recovery log)      ~1.5 s
  *
- * The Wi-Fi page commands (wifi-scan / wifi-status / wifi-connect /
- * wifi-disconnect, R18) are run *asynchronously*: the ctl child writes stdout
- * to a file under $RUN, the state files ($RUN/wifi.scan.state, $RUN/wifi.state)
- * and the output file are polled from backend_shell_poll(), so the LVGL loop
- * never blocks on a 15 s scan or a 20 s association.
+ * ALL ctl invocations that happen without a direct user tap — the periodic
+ * status / images / flash-status / log-tail refresh and the R18 Wi-Fi
+ * commands (wifi-scan / wifi-status / wifi-connect / wifi-disconnect) — are
+ * run *asynchronously* (R22 P1-13): the ctl child writes stdout to a file
+ * under $RUN, the state files ($RUN/wifi.scan.state, $RUN/wifi.state) and the
+ * output file are polled from backend_shell_poll(), so the LVGL loop never
+ * blocks on a slow script (worst case used to be 4+8+3+3 s on the main thread).
+ * Only explicit user actions (flash-start / cancel / reboot / …) still call
+ * ctl synchronously, each with a hard timeout.
+ *
+ * Flash protocol (R22 P0-1): `flash-status` emits the ctl keys
+ *   state / percent / written / total / speed / image / dryrun / message / error
+ * and kv_cb() also accepts the legacy `flash=`, `flash_percent=`, … aliases
+ * emitted by older scripts.
  */
 #include "backend_internal.h"
 #include "backend_util.h"
@@ -46,6 +55,27 @@ enum {
 #define WIFI_DISCON_TIMEOUT_MS   10000
 #define WIFI_POLL_INTERVAL_MS      200
 
+/* Async ctl refresh jobs (R22 P1-13). */
+enum {
+    CTL_JOB_IDLE = 0,
+    CTL_JOB_STATUS,
+    CTL_JOB_IMAGES,
+    CTL_JOB_LOG,
+    CTL_JOB_FLASH,
+    CTL_JOB_SCAN
+};
+
+#define CTL_STATUS_TIMEOUT_MS     4000
+#define CTL_IMAGES_TIMEOUT_MS     8000
+#define CTL_LOG_TIMEOUT_MS        3000
+#define CTL_FLASH_TIMEOUT_MS      3000
+#define CTL_SCAN_TIMEOUT_MS      30000
+#define CTL_STATUS_INTERVAL_MS    1000
+#define CTL_IMAGES_INTERVAL_MS    5000
+#define CTL_LOG_INTERVAL_MS       1500
+#define CTL_FLASH_INTERVAL_MS      300
+#define CTL_JOB_POLL_MS             40
+
 typedef struct {
     int      kind;
     int      pid;               /* -1 = reaped                             */
@@ -55,13 +85,32 @@ typedef struct {
     char     state[16];
 } shell_wifi_t;
 
+/* One in-flight ctl command (stdout -> out_path, reaped by poll). */
+typedef struct {
+    int      kind;
+    int      pid;               /* -1 = none in flight                      */
+    uint32_t started_ms;
+    uint32_t timeout_ms;
+    uint32_t last_poll_ms;
+    uint32_t wifi_epoch;        /* STATUS: wifi epoch when it was started   */
+    char     out_path[NETREC_PATH_LEN];
+} shell_ctl_job_t;
+
 typedef struct {
     int  initialized;
     int  ctl_ok;
     int  flash_active;
+    int  scan_pending;          /* RESCAN requested, waiting for CTL_JOB_SCAN */
+    int  initial_pending;       /* first status+images snapshot not done yet   */
+    int  got_status;
+    int  got_images;
+    uint32_t wifi_epoch;        /* bumped on every wifi state transition      */
     char last_cmd[512];
     char run_dir[NETREC_PATH_LEN];
+    char scratch[OUTBUF_SIZE];  /* output scratch for finished ctl jobs       */
     shell_wifi_t wifi;
+    shell_ctl_job_t ctl;        /* serialized: status / images / log / scan   */
+    shell_ctl_job_t flash;      /* dedicated: 300 ms flash-status polling     */
 } shell_priv_t;
 
 static const char *find_default_ctl(void)
@@ -124,8 +173,11 @@ static int parse_flash(const char *v)
         return NETREC_FLASH_RUNNING;
     if (strcmp(v, "done") == 0)
         return NETREC_FLASH_DONE;
-    if (strcmp(v, "error") == 0)
+    if (strcmp(v, "error") == 0 || strcmp(v, "failed") == 0)
         return NETREC_FLASH_ERROR;
+    if (strcmp(v, "cancelled") == 0 || strcmp(v, "canceled") == 0 ||
+        strcmp(v, "aborted") == 0)
+        return NETREC_FLASH_CANCELLED;
     return NETREC_FLASH_IDLE;
 }
 
@@ -156,6 +208,7 @@ static int kv_cb(const char *k, const char *v, void *ud)
     else if (strcmp(k, "ssh_up") == 0)       INT(ssh_up);
     else if (strcmp(k, "adb_up") == 0)       INT(adb_up);
     else if (strcmp(k, "ssh_port") == 0)     INT(ssh_port);
+    else if (strcmp(k, "SSH_CODE") == 0 || strcmp(k, "ssh_code") == 0) STR(ssh_code);
     else if (strcmp(k, "adb_port") == 0)     INT(adb_port);
     else if (strcmp(k, "cfg_ssid") == 0)     STR(cfg_ssid);
     else if (strcmp(k, "cfg_ip") == 0)       STR(cfg_ip);
@@ -167,15 +220,29 @@ static int kv_cb(const char *k, const char *v, void *ud)
     else if (strcmp(k, "rollback_msg") == 0) STR(rollback_msg);
     else if (strcmp(k, "rollback_running") == 0) INT(rollback_running);
     else if (strcmp(k, "rollback_done") == 0) INT(rollback_done);
+    /* Flash protocol (R22 P0-1): the ctl script emits state=/percent=/
+     * written=/total=/speed=/image=/dryrun=/message=/error=; the historical
+     * flash_* spellings stay supported so a new GUI also works with an older
+     * netrec-ctl.sh in the image. */
+    else if (strcmp(k, "state") == 0)        st->flash = (netrec_flash_t)parse_flash(v);
     else if (strcmp(k, "flash") == 0)        st->flash = (netrec_flash_t)parse_flash(v);
+    else if (strcmp(k, "percent") == 0)      INT(flash_percent);
     else if (strcmp(k, "flash_percent") == 0) INT(flash_percent);
+    else if (strcmp(k, "dryrun") == 0)       INT(flash_dryrun);
     else if (strcmp(k, "flash_dryrun") == 0) INT(flash_dryrun);
+    else if (strcmp(k, "image") == 0)        STR(flash_image);
     else if (strcmp(k, "flash_image") == 0)  STR(flash_image);
+    else if (strcmp(k, "message") == 0)      STR(flash_msg);
     else if (strcmp(k, "flash_msg") == 0)    STR(flash_msg);
+    else if (strcmp(k, "error") == 0)        STR(flash_error);
     else if (strcmp(k, "flash_error") == 0)  STR(flash_error);
+    else if (strcmp(k, "written") == 0)      U64(flash_written);
     else if (strcmp(k, "flash_written") == 0) U64(flash_written);
+    else if (strcmp(k, "total") == 0)        U64(flash_total);
     else if (strcmp(k, "flash_total") == 0)  U64(flash_total);
+    else if (strcmp(k, "speed") == 0)        DBL(flash_speed_bps);
     else if (strcmp(k, "flash_speed") == 0)  DBL(flash_speed_bps);
+    else if (strcmp(k, "eta") == 0)          INT(flash_eta_s);
     else if (strcmp(k, "flash_eta") == 0)    INT(flash_eta_s);
     else if (strcmp(k, "scanning") == 0)     INT(scanning);
     else if (strcmp(k, "uptime") == 0)       st->uptime_s = (uint32_t)atoi(v);
@@ -190,6 +257,61 @@ static void parse_kv_into(netrec_state_t *st, const char *text)
 {
     kv_ctx_t ctx = { .st = st };
     netrec_parse_kv(text, kv_cb, &ctx);
+}
+
+/* `flash-status` never emits eta=; derive the countdown from the remaining
+ * bytes and the measured speed so the "剩余" row works with the real ctl. */
+static void flash_update_eta(netrec_state_t *st)
+{
+    if (st->flash != NETREC_FLASH_RUNNING) {
+        st->flash_eta_s = -1;
+        return;
+    }
+    if (st->flash_eta_s >= 0)
+        return; /* explicit eta= (or flash_eta=) wins */
+    if (st->flash_speed_bps > 0.0 && st->flash_total > st->flash_written) {
+        double rem = (double)(st->flash_total - st->flash_written);
+        int eta = (int)(rem / st->flash_speed_bps + 0.999);
+        st->flash_eta_s = eta < 0 ? 0 : eta;
+    } else {
+        st->flash_eta_s = -1;
+    }
+}
+
+/* Apply one `flash-status` snapshot.  Also clears stale error/message fields
+ * for the states that cannot carry them (R22 P1-8: cancel clears the error). */
+static void apply_flash_status(netrec_state_t *st, const char *text)
+{
+    netrec_flash_t prev = st->flash;
+
+    st->flash_eta_s = -1;
+    parse_kv_into(st, text);
+    if (st->flash_percent < 0)
+        st->flash_percent = 0;
+    if (st->flash_percent > 100)
+        st->flash_percent = 100;
+
+    switch (st->flash) {
+    case NETREC_FLASH_RUNNING:
+        st->flash_error[0] = '\0';
+        flash_update_eta(st);
+        break;
+    case NETREC_FLASH_DONE:
+    case NETREC_FLASH_CANCELLED:
+        st->flash_error[0] = '\0';
+        st->flash_eta_s = -1;
+        break;
+    case NETREC_FLASH_IDLE:
+        st->flash_error[0] = '\0';
+        st->flash_msg[0] = '\0';
+        st->flash_eta_s = -1;
+        break;
+    default:
+        st->flash_eta_s = -1;
+        break;
+    }
+    if (st->flash != prev)
+        st->tick++;
 }
 
 /* image lines: image|<name>|<size>|<md5|->|<path>|<mtime> */
@@ -564,8 +686,12 @@ static void wifi_apply_connect_state(netrec_state_t *st,
     if (strcmp(sf->state, "connecting") == 0) {
         st->wifi = NETREC_WIFI_CONNECTING;
         st->wifi_connecting = 1;
-        netrec_strcpy(st->wifi_target_ssid, sizeof(st->wifi_target_ssid),
-                      sf->ssid[0] ? sf->ssid : st->wifi_target_ssid);
+        /* only copy when the state file names the SSID; passing
+         * st->wifi_target_ssid back into netrec_strcpy() was a self-copy
+         * (R22 P2: netrec_strcpy() now guards dst == src as well). */
+        if (sf->ssid[0])
+            netrec_strcpy(st->wifi_target_ssid,
+                          sizeof(st->wifi_target_ssid), sf->ssid);
     } else if (strcmp(sf->state, "connected") == 0) {
         st->wifi = NETREC_WIFI_UP;
         st->wifi_connecting = 0;
@@ -725,6 +851,9 @@ static void wifi_job_finish(netrec_backend_t *b, netrec_state_t *st,
     default:
         break;
     }
+    /* Let an in-flight `status` result know that the Wi-Fi fields changed
+     * after it started (R22 P1-13 async status guard). */
+    p->wifi_epoch++;
     st->tick++;
 }
 
@@ -837,21 +966,294 @@ static void wifi_guard_restore(netrec_state_t *st, const wifi_guard_t *g)
     netrec_strcpy(st->wifi_error, sizeof(st->wifi_error), g->error);
 }
 
+/* ---------- periodic ctl jobs: async (R22 P1-13) -------------------------
+ *
+ * Every periodic refresh (status / images / log-tail / scan-images /
+ * flash-status) is a child process started with netrec_cmd_start(): its
+ * stdout goes to $RUN/gui-<cmd>.out and backend_shell_poll() reaps it with
+ * waitpid(WNOHANG) + reads the file.  A single call to backend_shell_poll()
+ * therefore never waits for a script; on the host a status call that sleeps
+ * 600 ms used to freeze the LVGL loop for >1.7 s and now costs a few ms.
+ *
+ * Jobs on the general queue are serialized (status > log-tail > images /
+ * scan-images) so concurrent ctl instances never race on $RUN/md5.cache;
+ * flash-status has its own slot so 300 ms progress polling is not held up by
+ * a slow status/images call.  Each job has a hard deadline; on expiry the
+ * child is SIGKILLed and the last good state is kept.
+ */
+
+static const char *ctl_job_cmd(int kind)
+{
+    switch (kind) {
+    case CTL_JOB_STATUS: return "status";
+    case CTL_JOB_IMAGES: return "images";
+    case CTL_JOB_LOG:    return "log-tail";
+    case CTL_JOB_FLASH:  return "flash-status";
+    case CTL_JOB_SCAN:   return "scan-images";
+    default:             return NULL;
+    }
+}
+
+static uint32_t ctl_job_timeout(int kind)
+{
+    switch (kind) {
+    case CTL_JOB_IMAGES: return CTL_IMAGES_TIMEOUT_MS;
+    case CTL_JOB_LOG:    return CTL_LOG_TIMEOUT_MS;
+    case CTL_JOB_FLASH:  return CTL_FLASH_TIMEOUT_MS;
+    case CTL_JOB_SCAN:   return CTL_SCAN_TIMEOUT_MS;
+    default:             return CTL_STATUS_TIMEOUT_MS;
+    }
+}
+
+static int ctl_due(uint32_t now, uint32_t last, uint32_t interval)
+{
+    return last == 0 || (uint32_t)(now - last) >= interval;
+}
+
+static int ctl_job_start(netrec_backend_t *b, shell_priv_t *p,
+                         shell_ctl_job_t *job, int kind)
+{
+    const char *cmd = ctl_job_cmd(kind);
+    char *argv[5];
+    int n = 0;
+
+    if (b->ctl[0] == '\0' || !cmd)
+        return -1;
+    mkdir(p->run_dir, 0755);
+    snprintf(job->out_path, sizeof(job->out_path), "%s/gui-%s.out",
+             p->run_dir, cmd);
+    argv[n++] = b->ctl;
+    argv[n++] = (char *)cmd;
+    if (kind == CTL_JOB_LOG)
+        argv[n++] = (char *)"16";
+    argv[n] = NULL;
+
+    job->kind = kind;
+    job->timeout_ms = ctl_job_timeout(kind);
+    job->started_ms = netrec_now_ms();
+    job->last_poll_ms = 0;
+    job->wifi_epoch = p->wifi_epoch;
+    job->pid = -1;
+    if (netrec_cmd_start((const char *const *)argv, job->out_path,
+                         p->run_dir, &job->pid) != 0) {
+        job->kind = CTL_JOB_IDLE;
+        job->pid = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static void ctl_job_cancel(shell_ctl_job_t *job)
+{
+    if (job->pid > 0)
+        netrec_cmd_kill(job->pid);
+    job->pid = -1;
+    job->kind = CTL_JOB_IDLE;
+}
+
+/* Non-blocking reap.  Returns 1 once the job finished/timed out (*rc_out =
+ * child exit code or NETREC_CMD_*), 0 while it is still running. */
+static int ctl_job_poll_job(shell_ctl_job_t *job, int *rc_out)
+{
+    uint32_t now = netrec_now_ms();
+    int code = 0;
+
+    if (job->kind == CTL_JOB_IDLE)
+        return 0;
+    if (now - job->last_poll_ms < CTL_JOB_POLL_MS)
+        return 0;
+    job->last_poll_ms = now;
+
+    if (job->pid > 0) {
+        int r = netrec_cmd_poll(job->pid, &code);
+        if (r == 0) {
+            if (now - job->started_ms < job->timeout_ms)
+                return 0;
+            netrec_cmd_kill(job->pid);
+            code = NETREC_CMD_TIMEOUT;
+        } else if (r < 0) {
+            code = NETREC_CMD_ERR;
+        }
+        job->pid = -1;
+    } else {
+        code = NETREC_CMD_ERR;
+    }
+    job->kind = CTL_JOB_IDLE;
+    if (rc_out)
+        *rc_out = code;
+    return 1;
+}
+
+/* Parse a `status` snapshot without letting a result computed before a
+ * Wi-Fi transition clobber the newer connection state (R18 guard, updated
+ * for the async status job: compare epochs as well as the active job). */
+static void apply_ctl_status(netrec_backend_t *b, netrec_state_t *st,
+                             const char *text, uint32_t start_epoch)
+{
+    shell_priv_t *p = (shell_priv_t *)b->priv;
+    wifi_guard_t guard;
+    int guarded = (p->wifi.kind == WIFI_JOB_CONNECT ||
+                   p->wifi.kind == WIFI_JOB_DISCONNECT ||
+                   p->wifi.kind == WIFI_JOB_STATUS ||
+                   p->wifi_epoch != start_epoch);
+
+    if (guarded)
+        wifi_guard_save(st, &guard);
+    parse_kv_into(st, text);
+    if (guarded)
+        wifi_guard_restore(st, &guard);
+}
+
+static void ctl_jobs_poll(netrec_backend_t *b, netrec_state_t *st)
+{
+    shell_priv_t *p = (shell_priv_t *)b->priv;
+    char *out = p->scratch;
+    uint32_t now = netrec_now_ms();
+
+    /* --- flash-status: dedicated slot, 300 ms interval while flashing --- */
+    if (p->flash.kind != CTL_JOB_IDLE) {
+        int rc = 0;
+        if (ctl_job_poll_job(&p->flash, &rc)) {
+            if (rc == 0) {
+                out[0] = '\0';
+                netrec_read_file(p->flash.out_path, out, OUTBUF_SIZE);
+                apply_flash_status(st, out);
+                if (st->flash == NETREC_FLASH_IDLE)
+                    p->flash_active = 0;
+            }
+            b->last_flash_ms = now;
+        }
+    }
+    if (p->flash_active && p->flash.kind == CTL_JOB_IDLE &&
+        ctl_due(now, b->last_flash_ms, CTL_FLASH_INTERVAL_MS)) {
+        if (ctl_job_start(b, p, &p->flash, CTL_JOB_FLASH) != 0)
+            b->last_flash_ms = now;
+    }
+
+    /* --- serialized general queue: status > log-tail > images/scan ----- */
+    if (p->ctl.kind != CTL_JOB_IDLE) {
+        int kind = p->ctl.kind;
+        uint32_t epoch = p->ctl.wifi_epoch;
+        int rc = 0;
+        if (ctl_job_poll_job(&p->ctl, &rc)) {
+            out[0] = '\0';
+            if (rc == 0)
+                netrec_read_file(p->ctl.out_path, out, OUTBUF_SIZE);
+            switch (kind) {
+            case CTL_JOB_STATUS:
+                if (rc == 0) {
+                    apply_ctl_status(b, st, out, epoch);
+                    p->ctl_ok = 1;
+                } else {
+                    p->ctl_ok = 0;
+                }
+                b->last_status_ms = now;
+                break;
+            case CTL_JOB_IMAGES:
+                if (rc == 0)
+                    parse_images(st, out);
+                b->last_images_ms = now;
+                break;
+            case CTL_JOB_LOG:
+                if (rc == 0)
+                    netrec_strcpy(st->log_tail, sizeof(st->log_tail), out);
+                b->last_log_ms = now;
+                break;
+            case CTL_JOB_SCAN:
+                b->last_images_ms = now;
+                if (rc == 0) {
+                    if (out[0] != '\0')
+                        parse_images(st, out);
+                    else
+                        b->last_images_ms = 0; /* old ctl prints no listing */
+                    st->action_error[0] = '\0';
+                } else {
+                    netrec_strcpy(st->action_error, sizeof(st->action_error),
+                                  rc == NETREC_CMD_TIMEOUT
+                                      ? "重新扫描超时"
+                                      : "重新扫描失败");
+                }
+                st->scanning = 0;
+                p->scan_pending = 0;
+                st->tick++;
+                break;
+            default:
+                break;
+            }
+            if (kind == CTL_JOB_STATUS) {
+                p->got_status = 1;
+                p->initial_pending =
+                    !(p->got_status && p->got_images);
+            } else if (kind == CTL_JOB_IMAGES) {
+                p->got_images = 1;
+                p->initial_pending =
+                    !(p->got_status && p->got_images);
+            }
+        }
+    }
+
+    if (p->ctl.kind == CTL_JOB_IDLE) {
+        int next = CTL_JOB_IDLE;
+        if (p->scan_pending)
+            next = CTL_JOB_SCAN;
+        else if (ctl_due(now, b->last_status_ms, CTL_STATUS_INTERVAL_MS))
+            next = CTL_JOB_STATUS;
+        else if (ctl_due(now, b->last_log_ms, CTL_LOG_INTERVAL_MS))
+            next = CTL_JOB_LOG;
+        else if (ctl_due(now, b->last_images_ms, CTL_IMAGES_INTERVAL_MS))
+            next = CTL_JOB_IMAGES;
+        if (next != CTL_JOB_IDLE &&
+            ctl_job_start(b, p, &p->ctl, next) != 0) {
+            if (next == CTL_JOB_STATUS) {
+                b->last_status_ms = now;
+                p->got_status = 1;
+                p->initial_pending = !(p->got_status && p->got_images);
+            } else if (next == CTL_JOB_LOG) {
+                b->last_log_ms = now;
+            } else if (next == CTL_JOB_IMAGES) {
+                b->last_images_ms = now;
+                p->got_images = 1;
+                p->initial_pending = !(p->got_status && p->got_images);
+            } else if (next == CTL_JOB_SCAN) {
+                p->scan_pending = 0;
+                st->scanning = 0;
+                netrec_strcpy(st->action_error, sizeof(st->action_error),
+                              "无法启动重新扫描");
+                st->tick++;
+            }
+        }
+    }
+}
+
+int backend_shell_quiescent(netrec_backend_t *b)
+{
+    shell_priv_t *p = (shell_priv_t *)b->priv;
+
+    if (!b || !p || !p->initialized)
+        return 0;
+    return !p->initial_pending && !p->scan_pending &&
+           p->ctl.kind == CTL_JOB_IDLE && p->flash.kind == CTL_JOB_IDLE &&
+           p->wifi.kind == WIFI_JOB_IDLE;
+}
+
 /* ---------- polling ------------------------------------------------------ */
 
 void backend_shell_init(netrec_backend_t *b, netrec_state_t *st)
 {
     shell_priv_t *p = (shell_priv_t *)b->priv;
-    char out[OUTBUF_SIZE];
+    const char *env;
 
     memset(p, 0, sizeof(*p));
     p->wifi.kind = WIFI_JOB_IDLE;
     p->wifi.pid = -1;
-    {
-        const char *env = getenv("NETREC_RUN");
-        netrec_strcpy(p->run_dir, sizeof(p->run_dir),
-                      (env && env[0]) ? env : "/tmp/netrec");
-    }
+    p->ctl.kind = CTL_JOB_IDLE;
+    p->ctl.pid = -1;
+    p->flash.kind = CTL_JOB_IDLE;
+    p->flash.pid = -1;
+    env = getenv("NETREC_RUN");
+    netrec_strcpy(p->run_dir, sizeof(p->run_dir),
+                  (env && env[0]) ? env : "/tmp/netrec");
+    mkdir(p->run_dir, 0755);
     netrec_state_init(st);
     netrec_strcpy(st->mode, sizeof(st->mode), "recovery");
     netrec_strcpy(st->device, sizeof(st->device), "Xiaomi Mi 6 (sagit)");
@@ -871,25 +1273,26 @@ void backend_shell_init(netrec_backend_t *b, netrec_state_t *st)
                       "[gui] netrec-ctl.sh not found; starting in degraded mode\n"
                       "[gui] pass --ctl /path/to/netrec-ctl.sh, or install it to\n"
                       "[gui] /usr/share/netrec/netrec-ctl.sh\n");
+        p->initial_pending = 0;
         return;
     }
-    if (run_cmd(b, out, sizeof(out), 4000, "status", NULL) == 0) {
-        parse_kv_into(st, out);
-        p->ctl_ok = 1;
-    } else {
-        netrec_strcpy(st->log_tail, sizeof(st->log_tail),
-                      "[gui] netrec-ctl.sh status failed; check the recovery log\n");
-    }
-    /* initial image scan */
-    if (run_cmd(b, out, sizeof(out), 6000, "images", NULL) == 0)
-        parse_images(st, out);
+    /* R22 P1-13: never run ctl synchronously from init().  The first
+     * status+images snapshot is scheduled as async jobs by the poll loop, so
+     * the UI can paint its first frame immediately; backend_quiescent()
+     * reports when that snapshot has landed (used by --dump-state/tests). */
+    b->last_status_ms = 0;
+    b->last_images_ms = 0;
+    b->last_log_ms = 0;
+    b->last_flash_ms = 0;
+    p->initial_pending = 1;
+    p->got_status = 0;
+    p->got_images = 0;
     st->tick++;
 }
 
 void backend_shell_poll(netrec_backend_t *b, netrec_state_t *st)
 {
     shell_priv_t *p = (shell_priv_t *)b->priv;
-    char out[OUTBUF_SIZE];
 
     if (!p->initialized) {
         backend_shell_init(b, st);
@@ -898,41 +1301,12 @@ void backend_shell_poll(netrec_backend_t *b, netrec_state_t *st)
     }
     if (b->ctl[0] == '\0')
         return;
-    uint32_t now = netrec_now_ms();
 
     /* progress the Wi-Fi scan/connect/status job (non-blocking) */
     wifi_job_poll(b, st);
 
-    if (now - b->last_status_ms >= 1000) {
-        wifi_guard_t guard;
-        int guarded = (p->wifi.kind == WIFI_JOB_CONNECT ||
-                       p->wifi.kind == WIFI_JOB_DISCONNECT);
-        b->last_status_ms = now;
-        if (guarded)
-            wifi_guard_save(st, &guard);
-        if (run_cmd(b, out, sizeof(out), 4000, "status", NULL) == 0) {
-            parse_kv_into(st, out);
-            p->ctl_ok = 1;
-        }
-        if (guarded)
-            wifi_guard_restore(st, &guard);
-    }
-    if (now - b->last_images_ms >= 5000) {
-        b->last_images_ms = now;
-        if (run_cmd(b, out, sizeof(out), 8000, "images", NULL) == 0)
-            parse_images(st, out);
-    }
-    if (p->flash_active && now - b->last_flash_ms >= 300) {
-        b->last_flash_ms = now;
-        if (run_cmd(b, out, sizeof(out), 3000, "flash-status", NULL) == 0)
-            parse_kv_into(st, out);
-    }
-    if (now - b->last_log_ms >= 1500) {
-        b->last_log_ms = now;
-        if (run_cmd(b, out, sizeof(out), 3000, "log-tail", "16") == 0) {
-            netrec_strcpy(st->log_tail, sizeof(st->log_tail), out);
-        }
-    }
+    /* progress/reap the async status/images/log/flash-status jobs (R22) */
+    ctl_jobs_poll(b, st);
 }
 
 /* ---------- actions ------------------------------------------------------ */
@@ -980,16 +1354,109 @@ static int wifi_parse_connect_arg(const char *arg, char *ssid, size_t ssz,
     return ssid[0] ? 0 : -1;
 }
 
+/* key=value fields an action's stdout may carry (R22 P1-12): the ctl script
+ * now prints its error= text on failed flash-start / reboot / rollback, so the
+ * GUI can show the real reason instead of a bare exit code. */
+typedef struct {
+    char state[24];
+    char error[160];
+    char image[NETREC_STR_LEN];
+    char rollback_msg[160];
+    int  rollback_running;
+    int  rollback_done;
+    int  have_rollback;
+} ctl_reply_t;
+
+static int ctl_reply_kv_cb(const char *k, const char *v, void *ud)
+{
+    ctl_reply_t *r = (ctl_reply_t *)ud;
+
+    if (strcmp(k, "state") == 0 || strcmp(k, "flash") == 0)
+        netrec_strcpy(r->state, sizeof(r->state), v);
+    else if (strcmp(k, "error") == 0 || strcmp(k, "flash_error") == 0)
+        netrec_strcpy(r->error, sizeof(r->error), v);
+    else if (strcmp(k, "image") == 0 || strcmp(k, "flash_image") == 0)
+        netrec_strcpy(r->image, sizeof(r->image), v);
+    else if (strcmp(k, "rollback_msg") == 0)
+        netrec_strcpy(r->rollback_msg, sizeof(r->rollback_msg), v);
+    else if (strcmp(k, "rollback_running") == 0) {
+        r->rollback_running = atoi(v);
+        r->have_rollback = 1;
+    } else if (strcmp(k, "rollback_done") == 0) {
+        r->rollback_done = atoi(v);
+        r->have_rollback = 1;
+    }
+    return 0;
+}
+
+static void ctl_reply_parse(const char *text, ctl_reply_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    netrec_parse_kv(text, ctl_reply_kv_cb, r);
+}
+
+/* Turn a netrec_cmd_capture() result into a user-visible message: prefer the
+ * ctl's own error= text, otherwise map the transport error / exit code. */
+static void action_error_text(int rc, const char *ctl_err, const char *what,
+                              char *buf, size_t bufsz)
+{
+    if (!buf || bufsz == 0)
+        return;
+    if (ctl_err && ctl_err[0]) {
+        netrec_strcpy(buf, bufsz, ctl_err);
+    } else if (rc == NETREC_CMD_TIMEOUT) {
+        snprintf(buf, bufsz, "%s超时", what);
+    } else if (rc == NETREC_CMD_OVERFLOW) {
+        snprintf(buf, bufsz, "%s失败（输出过长）", what);
+    } else if (rc < 0) {
+        snprintf(buf, bufsz, "%s失败：netrec-ctl.sh 不可用", what);
+    } else {
+        snprintf(buf, bufsz, "%s失败（rc=%d）", what, rc);
+    }
+}
+
+static int action_run_out(netrec_backend_t *b, const char *cmd, const char *arg,
+                          int timeout_ms, char *out, size_t outsz)
+{
+    shell_priv_t *p = (shell_priv_t *)b->priv;
+    if (!out || outsz == 0)
+        return NETREC_CMD_ERR;
+    out[0] = '\0';
+    if (b->ctl[0] == '\0')
+        return NETREC_CMD_ERR;
+    snprintf(p->last_cmd, sizeof(p->last_cmd), "%s %s %s", b->ctl, cmd,
+             arg ? arg : "");
+    return run_cmd(b, out, outsz, timeout_ms, cmd, arg);
+}
+
 static int action_run(netrec_backend_t *b, const char *cmd, const char *arg,
                       int timeout_ms)
 {
     char out[4096];
-    shell_priv_t *p = (shell_priv_t *)b->priv;
-    if (b->ctl[0] == '\0')
-        return -1;
-    snprintf(p->last_cmd, sizeof(p->last_cmd), "%s %s %s", b->ctl, cmd,
-             arg ? arg : "");
-    return run_cmd(b, out, sizeof(out), timeout_ms, cmd, arg);
+    return action_run_out(b, cmd, arg, timeout_ms, out, sizeof(out));
+}
+
+static int reboot_action(netrec_backend_t *b, netrec_state_t *st,
+                         const char *target)
+{
+    char reply[1024];
+    ctl_reply_t r;
+    int rc = action_run_out(b, "reboot", target, 8000, reply, sizeof(reply));
+
+    if (rc == 0)
+        return 0;
+    ctl_reply_parse(reply, &r);
+    if (r.error[0]) {
+        netrec_strcpy(st->action_error, sizeof(st->action_error), r.error);
+    } else {
+        action_error_text(rc, NULL,
+                          strcmp(target, "recovery") == 0
+                              ? "重启到 Recovery"
+                              : "重启到系统",
+                          st->action_error, sizeof(st->action_error));
+    }
+    st->tick++;
+    return rc;
 }
 
 int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
@@ -997,26 +1464,49 @@ int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
 {
     shell_priv_t *p = (shell_priv_t *)b->priv;
     char path[NETREC_PATH_LEN];
+    char reply[4096];
+    int rc;
+
+    /* every new action clears the previous failure banner (R22 P1-12) */
+    st->action_error[0] = '\0';
 
     switch (act) {
     case NETREC_ACT_REFRESH:
         b->last_status_ms = 0;
         b->last_images_ms = 0;
         b->last_log_ms = 0;
+        st->tick++;
         return 0;
     case NETREC_ACT_RESCAN:
-        action_run(b, "scan-images", NULL, 30000);
-        b->last_images_ms = 0;
-        b->last_status_ms = 0;
+        /* R22 P1-13: md5 re-scan runs as an async ctl job, so a 30 s scan no
+         * longer freezes the UI; st->scanning drives the "扫描中…" label. */
+        if (st->scanning || p->scan_pending)
+            return 0;
+        if (b->ctl[0] == '\0') {
+            netrec_strcpy(st->action_error, sizeof(st->action_error),
+                          "无法启动重新扫描");
+            st->tick++;
+            return -1;
+        }
+        st->scanning = 1;
+        p->scan_pending = 1;
+        st->tick++;
         return 0;
     case NETREC_ACT_WIFI_RECONNECT:
-        return action_run(b, "wifi-reconnect", NULL, 8000);
+        rc = action_run(b, "wifi-reconnect", NULL, 8000);
+        if (rc != 0) {
+            action_error_text(rc, NULL, "重连 Wi-Fi ", st->action_error,
+                              sizeof(st->action_error));
+            st->tick++;
+        }
+        return rc;
     case NETREC_ACT_WIFI_SCAN:
         if (st->wifi_scanning || p->wifi.kind == WIFI_JOB_SCAN)
             return 0; /* already scanning: ignore the double tap */
         if (p->wifi.kind == WIFI_JOB_CONNECT ||
             p->wifi.kind == WIFI_JOB_DISCONNECT)
             return -1;
+        p->wifi_epoch++;
         st->wifi_scanning = 1;
         st->wifi_scan_done = 0;
         st->wifi_scan_failed = 0;
@@ -1037,12 +1527,14 @@ int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
             p->wifi.kind == WIFI_JOB_SCAN ||
             p->wifi.kind == WIFI_JOB_DISCONNECT)
             return 0;
+        p->wifi_epoch++;
         return wifi_job_start(b, WIFI_JOB_STATUS, NULL, NULL, NULL);
     case NETREC_ACT_WIFI_CONNECT: {
         char ssid[64], sec[16], psk[128];
         if (wifi_parse_connect_arg(arg, ssid, sizeof(ssid), sec, sizeof(sec),
                                    psk, sizeof(psk)) != 0)
             return -1;
+        p->wifi_epoch++;
         netrec_strcpy(st->wifi_target_ssid, sizeof(st->wifi_target_ssid), ssid);
         st->wifi = NETREC_WIFI_CONNECTING;
         st->wifi_connecting = 1;
@@ -1059,6 +1551,7 @@ int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
         return 0;
     }
     case NETREC_ACT_WIFI_DISCONNECT:
+        p->wifi_epoch++;
         st->wifi_connecting = 0;
         st->wifi_scanning = 0;
         st->wifi = NETREC_WIFI_DOWN;
@@ -1069,9 +1562,21 @@ int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
         st->tick++;
         return wifi_job_start(b, WIFI_JOB_DISCONNECT, NULL, NULL, NULL);
     case NETREC_ACT_SSH_START:
-        return action_run(b, "ssh-start", NULL, 8000);
+        rc = action_run(b, "ssh-start", NULL, 8000);
+        if (rc != 0) {
+            action_error_text(rc, NULL, "SSH 启动", st->action_error,
+                              sizeof(st->action_error));
+            st->tick++;
+        }
+        return rc;
     case NETREC_ACT_ADB_START:
-        return action_run(b, "adb-start", NULL, 8000);
+        rc = action_run(b, "adb-start", NULL, 8000);
+        if (rc != 0) {
+            action_error_text(rc, NULL, "ADB 启动", st->action_error,
+                              sizeof(st->action_error));
+            st->tick++;
+        }
+        return rc;
     case NETREC_ACT_SELECT_IMAGE:
         if (arg) {
             for (int i = 0; i < st->image_count; i++) {
@@ -1093,39 +1598,137 @@ int backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
         st->flash_total = st->images[st->image_selected].size;
         st->flash_written = 0;
         st->flash_percent = 0;
+        st->flash_eta_s = -1;
         st->flash_error[0] = '\0';
         netrec_strcpy(st->flash_msg, sizeof(st->flash_msg),
                       "已确认镜像与目标分区，等待开始");
         st->tick++;
         return 0;
-    case NETREC_ACT_FLASH_START:
+    case NETREC_ACT_FLASH_START: {
+        ctl_reply_t r;
         if (st->image_selected < 0 || st->image_selected >= st->image_count)
             return -1;
         netrec_strcpy(path, sizeof(path), st->images[st->image_selected].path);
-        if (action_run(b, "flash-start", path, 8000) != 0)
-            return -1;
+        /* R22 P1-12: a non-zero rc means the write never started; do not
+         * switch the page to "写入中" — surface the ctl error instead. */
+        rc = action_run_out(b, "flash-start", path, 8000, reply,
+                            sizeof(reply));
+        if (rc != 0) {
+            ctl_reply_parse(reply, &r);
+            ctl_job_cancel(&p->flash);
+            p->flash_active = 0;
+            st->flash = NETREC_FLASH_ERROR;
+            st->flash_percent = 0;
+            st->flash_written = 0;
+            st->flash_eta_s = -1;
+            st->flash_msg[0] = '\0';
+            if (r.image[0])
+                netrec_strcpy(st->flash_image, sizeof(st->flash_image),
+                              r.image);
+            action_error_text(rc, r.error, "刷写启动", st->flash_error,
+                              sizeof(st->flash_error));
+            st->tick++;
+            return rc;
+        }
+        if (st->flash_image[0] == '\0')
+            netrec_strcpy(st->flash_image, sizeof(st->flash_image),
+                          st->images[st->image_selected].name);
         st->flash = NETREC_FLASH_RUNNING;
+        st->flash_percent = 0;
+        st->flash_written = 0;
+        st->flash_eta_s = -1;
+        st->flash_error[0] = '\0';
+        st->flash_msg[0] = '\0';
         p->flash_active = 1;
         b->last_flash_ms = 0;
         st->tick++;
         return 0;
-    case NETREC_ACT_FLASH_CANCEL:
-        action_run(b, "flash-cancel", NULL, 5000);
-        p->flash_active = 1;
-        b->last_flash_ms = 0;
+    }
+    case NETREC_ACT_FLASH_CANCEL: {
+        ctl_reply_t r;
+        /* R22 P1-8: abort must update st->flash immediately (and stop the
+         * progress poll), so the page leaves "写入中" on the very next frame. */
+        rc = action_run_out(b, "flash-cancel", NULL, 5000, reply,
+                            sizeof(reply));
+        ctl_reply_parse(reply, &r);
+        ctl_job_cancel(&p->flash);
+        p->flash_active = 0;
+        st->flash_eta_s = -1;
+        if (rc != 0) {
+            st->flash = NETREC_FLASH_ERROR;
+            action_error_text(rc, r.error, "中止", st->flash_error,
+                              sizeof(st->flash_error));
+            st->tick++;
+            return rc;
+        }
+        if (r.state[0]) {
+            apply_flash_status(st, reply);
+            if (st->flash == NETREC_FLASH_RUNNING)
+                st->flash = NETREC_FLASH_CANCELLED;
+        } else {
+            st->flash = NETREC_FLASH_CANCELLED;
+        }
+        st->flash_error[0] = '\0';
+        st->flash_eta_s = -1;
+        if (st->flash_msg[0] == '\0')
+            netrec_strcpy(st->flash_msg, sizeof(st->flash_msg), "已中止");
+        st->tick++;
         return 0;
+    }
     case NETREC_ACT_FLASH_DISMISS:
-        action_run(b, "flash-clear", NULL, 5000);
+        rc = action_run_out(b, "flash-clear", NULL, 5000, reply,
+                            sizeof(reply));
+        ctl_job_cancel(&p->flash);
         p->flash_active = 0;
         st->flash = NETREC_FLASH_IDLE;
+        st->flash_percent = 0;
+        st->flash_written = 0;
+        st->flash_total = 0;
+        st->flash_image[0] = '\0';
+        st->flash_msg[0] = '\0';
+        st->flash_error[0] = '\0';
+        st->flash_eta_s = -1;
+        st->tick++;
+        if (rc != 0) {
+            action_error_text(rc, NULL, "操作", st->action_error,
+                              sizeof(st->action_error));
+            return rc;
+        }
+        return 0;
+    case NETREC_ACT_ROLLBACK_START: {
+        ctl_reply_t r;
+        rc = action_run_out(b, "rollback-start", NULL, 8000, reply,
+                            sizeof(reply));
+        ctl_reply_parse(reply, &r);
+        if (rc != 0) {
+            st->rollback_running = 0;
+            st->rollback_done = 1;
+            if (r.rollback_msg[0])
+                netrec_strcpy(st->rollback_msg, sizeof(st->rollback_msg),
+                              r.rollback_msg);
+            else
+                action_error_text(rc, NULL, "回滚启动", st->rollback_msg,
+                                  sizeof(st->rollback_msg));
+            action_error_text(rc, r.error, "回滚启动", st->action_error,
+                              sizeof(st->action_error));
+            st->tick++;
+            return rc;
+        }
+        if (r.have_rollback) {
+            st->rollback_running = r.rollback_running;
+            st->rollback_done = r.rollback_done;
+        }
+        if (r.rollback_msg[0]) {
+            netrec_strcpy(st->rollback_msg, sizeof(st->rollback_msg),
+                          r.rollback_msg);
+        }
         st->tick++;
         return 0;
-    case NETREC_ACT_ROLLBACK_START:
-        return action_run(b, "rollback-start", NULL, 8000);
+    }
     case NETREC_ACT_REBOOT_SYSTEM:
-        return action_run(b, "reboot", "system", 8000);
+        return reboot_action(b, st, "system");
     case NETREC_ACT_REBOOT_RECOVERY:
-        return action_run(b, "reboot", "recovery", 8000);
+        return reboot_action(b, st, "recovery");
     default:
         return -1;
     }

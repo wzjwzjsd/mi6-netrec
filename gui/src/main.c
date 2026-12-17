@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define SCREEN_W 1080
 #define SCREEN_H 1920
@@ -210,6 +211,14 @@ int main(int argc, char **argv)
     backend_poll(be, &st);
 
     if (dump_state) {
+        /* R22 P1-13: backend_shell fetches the initial status+images snapshot
+         * asynchronously, so wait (bounded) for it before printing. */
+        uint32_t deadline = netrec_now_ms() + 12000;
+        while (!backend_quiescent(be) &&
+               (int32_t)(deadline - netrec_now_ms()) > 0) {
+            usleep(20 * 1000);
+            backend_poll(be, &st);
+        }
         print_state(&st);
         backend_destroy(be);
         return 0;

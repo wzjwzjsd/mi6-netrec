@@ -1,0 +1,7 @@
+state=cancelled
+percent=50
+written=4194304
+total=8388608
+image=test-recovery.img
+dryrun=1
+message=已中止

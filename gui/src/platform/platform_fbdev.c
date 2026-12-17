@@ -159,6 +159,16 @@ static int ts_probe_caps(void)
     return 0;
 }
 
+/* Close the touch node (if open) and forget it.  Every failure path of
+ * ts_open() goes through here so a rejected device never keeps an fd open
+ * while the log says "running without touch input" (R22 P1-16). */
+static void ts_close(void)
+{
+    if (g_fb.ts_fd >= 0)
+        close(g_fb.ts_fd);
+    g_fb.ts_fd = -1;
+}
+
 static int ts_open(const char *path)
 {
     char name[64] = "?";
@@ -166,11 +176,13 @@ static int ts_open(const char *path)
         g_fb.ts_fd = open(path, O_RDONLY | O_NONBLOCK);
         if (g_fb.ts_fd < 0) {
             perror("[platform] open touch device");
+            g_fb.ts_fd = -1;
             return -1;
         }
         ioctl(g_fb.ts_fd, EVIOCGNAME(sizeof(name)), name);
         if (ts_probe_caps() != 0) {
             fprintf(stderr, "[platform] %s has no touch axes\n", path);
+            ts_close();
             return -1;
         }
         printf("[platform] touch device %s (%s)\n", path, name);
@@ -189,8 +201,7 @@ static int ts_open(const char *path)
             printf("[platform] autodetected touch %s (%s)\n", dev, name);
             return 0;
         }
-        close(fd);
-        g_fb.ts_fd = -1;
+        ts_close();
     }
     fprintf(stderr, "[platform] no evdev touchscreen found "
                     "(use --touch /dev/input/eventN)\n");
@@ -212,15 +223,21 @@ static int fbdev_init(netrec_platform_t *p, int w, int h, const char *arg)
         perror("[platform] open framebuffer");
         return -1;
     }
-    if (fb_open() != 0)
+    if (fb_open() != 0) {
+        close(g_fb.fb_fd);
+        g_fb.fb_fd = -1;
         return -1;
+    }
 
     p->width = (int)g_fb.var.xres;
     p->height = (int)g_fb.var.yres;
 
     cfg_get(arg, "touch", path, sizeof(path));
-    if (ts_open(path[0] ? path : NULL) != 0)
-        fprintf(stderr, "[platform] WARNING: running without touch input\n");
+    if (ts_open(path[0] ? path : NULL) != 0) {
+        g_fb.ts_fd = -1;
+        fprintf(stderr, "[platform] WARNING: touch unavailable - running "
+                        "without touch input (pass --touch /dev/input/eventN)\n");
+    }
 
     cfg_get(arg, "touch_rotate", path, sizeof(path));
     if (path[0])
@@ -291,6 +308,31 @@ static void fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area,
 
 static void fbdev_present(void)
 {
+    /* Command-mode DSI panels (JDI R63452 on sagit) only refresh from their
+     * internal GRAM when the display controller is kicked off.  fbcon used to
+     * do that implicitly for every console redraw, but with fbcon unbound and
+     * LVGL drawing straight into the framebuffer mapping nothing would tell
+     * msm/mdp to flush.  The panel then keeps showing the last console frame
+     * while /dev/fb0 already contains the GUI.  FBIOPAN_DISPLAY goes through
+     * drm_fb_helper_pan_display() -> drm_client_modeset_commit_locked(), i.e.
+     * one atomic commit per frame, which is exactly the missing kickoff.
+     */
+    struct fb_var_screeninfo var;
+
+    if (g_fb.fb_fd < 0 || !g_fb.fb_mem)
+        return;
+
+    var = g_fb.var;
+    var.xoffset = 0;
+    var.yoffset = 0;
+    var.activate = FB_ACTIVATE_NOW;
+    if (ioctl(g_fb.fb_fd, FBIOPAN_DISPLAY, &var) < 0) {
+        static int warned;
+        if (!warned) {
+            perror("[platform] FBIOPAN_DISPLAY (display may not refresh)");
+            warned = 1;
+        }
+    }
 }
 
 static void touch_map(int raw_x, int raw_y, int *out_x, int *out_y)

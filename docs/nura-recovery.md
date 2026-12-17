@@ -18,7 +18,7 @@
 | **启动后提供** | Wi-Fi（wpa_supplicant + ath10k_snoc，开放 SSID `MyRouter-2.4G`/`5G`）→ 静态 IP `192.168.2.240/24` → dropbear sshd（root，端口 22 与 2222，免密公钥 `~/.ssh/id_ed25519`）→ 日志落 `/cache/nura-netrec.log` + `/cache/nura-dmesg.log` |
 | **modem 固件结论** | ✅ **内核 6.0 的 `q6v5_mss` 原生支持 split 固件**：运行时把 stock modem 分区里的 `modem.mdt`(8,412 B) 软链为 `modem.mbn`，内核会自动请求 `modem.b02..b28` 段文件。**56.4 MB 单文件 `modem.mbn` 不需要进镜像**（既不用 pil-squasher，也不用 unbind/rebind） |
 | **安全网** | 240 s 内没有 wlan0+IP+sshd（`NETREC_TIMEOUT=240`）→ 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android） |
-| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 44/46（2 项既有 stale 断言，R23 注）✅、重建 **md5 可复现** ✅ |
+| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 49/49 ✅、重建 **md5 可复现** ✅ |
 | **构建** | `mi6-netrec/tools/build-nura-recovery.sh`（输入 r12-src 缓存；热缓存 ~25 s，冷启动 ~2 min 需网络装 Alpine 包） |
 | **真机首测** | 见 §5 检查单（刷入命令由 lead 用现有 `tools/flash-recovery.sh`） |
 
@@ -278,7 +278,7 @@ cd $HOME/mi6-netrec
   artifacts/nura/netrec-nura.contents.txt   # ramdisk 文件清单
   artifacts/nura/netrec-nura.ramdisk.cpio.gz
   ```
-- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 对当前 firmware-free 镜像 **44/46**（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容）；2 个失败是既有 stale 断言——`find_misc` 返回 `<dev>/sda9` 但断言裸 `sda9`、镜像已 firmware-free 仍要求镜像内 `mba.mbn`——非镜像缺陷，待修 selftest-host。R23 新增：`tools/nura/tests/test-runtime.sh` 15/15、`tools/nura/tests/test-build-script.sh` 6/6、`tools/build-nura-recovery.sh --selftest` 12/12；`test-wifi.sh` 22/22、`test-ssh.sh` 17 用例。
+- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 对当前 firmware-free 镜像 **49/49**（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容；stale 断言已在 2026-12-17 修复：misc 路径按 `NETREC_DEV_DIR` 断言、固件相关改为断言 mba/wlanmdsp/modemuw/ipa_fws 不在镜像内、authorized_keys 允许空文件）。R23 新增：`tools/nura/tests/test-runtime.sh` 15/15、`tools/nura/tests/test-build-script.sh` 6/6、`tools/build-nura-recovery.sh --selftest` 12/12；`test-wifi.sh` 22/22、`test-ssh.sh` 17 用例。
 - 源码文件：`tools/build-nura-recovery.sh`、`tools/nura/{init,netrec-*.sh,netrec-ctl,etc/*,check-rootfs.py,fw-mdt-audit.py,selftest-host.sh}`、`tools/nura/tests/{test-wifi,test-ssh,test-runtime,test-build-script}.sh`。
 
 ---

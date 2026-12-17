@@ -1,15 +1,17 @@
 # fake-device partition table for tools/remote/test/fake-ssh
 # 生成来源: $HOME/mi6-backup/meta/partition_list.tsv
-# 格式: <Android by-name 真实设备名> <size_bytes>
+# 格式: <Android by-name 真实设备名> <size_bytes> [start_sector_512]
+# start 可选，取自 GPT 备份 gpt/<disk>_head.bin（UFS 逻辑扇区 4096B，已换算成
+# 512B 扇区）；仅已知目标分区列出，供 rc_discover 做区间重叠/冲突校验。
 
 sda1 8192
 sda10 8388608
 sda11 16777216
 sda12 16777216
 sda13 16777216
-sda14 67108864
-sda15 67108864
-sda16 268435456
+sda14 67108864 131072
+sda15 67108864 262144
+sda16 268435456 393216
 sda2 32768
 sda3 458752
 sda4 262144
@@ -17,7 +19,7 @@ sda5 262144
 sda6 524288
 sda7 524288
 sda8 2097152
-sda9 4194304
+sda9 4194304 8192
 sdb1 8343552
 sdc1 8343552
 sdd1 32768
@@ -59,10 +61,10 @@ sde37 33554432
 sde38 33554432
 sde39 33554432
 sde4 163840
-sde40 67108864
-sde41 201326592
-sde42 872415232
-sde43 5368709120
+sde40 67108864 393216
+sde41 201326592 524288
+sde42 872415232 917504
+sde43 5368709120 2621440
 sde44 16777216
 sde5 262144
 sde6 262144

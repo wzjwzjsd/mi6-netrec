@@ -1,0 +1,2 @@
+state=error
+error=镜像不存在: /nonexistent/test-recovery.img

@@ -1,0 +1,161 @@
+#!/bin/sh
+# fake wpa_cli for tools/nura/tests/test-runtime.sh.
+# Small state machine driven by env:
+#   FAKE_GOOD_SSIDS="ssid1 ssid2"   SSIDs that associate successfully
+#   FAKE_PREV_CONNECTED=0|1         previous network 0 is connected
+#   FAKE_PREV_SSID=HomeNet          previous network SSID
+#   FAKE_WPA_PING=ok|fail
+#   FAKE_ADD_ID=1
+# State under $RT_STATE: wpa.running, wpa.conf, selected, net<id>_ssid.
+set -u
+RT=${RT_STATE:?RT_STATE not set}
+CALLS=${RT_CALLS:-$RT/calls.log}
+pdir=""
+iface=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p) pdir=${2:-}; shift 2 ;;
+        -i) iface=${2:-}; shift 2 ;;
+        -t) shift 2 ;;
+        *) break ;;
+    esac
+done
+cmd=${1:-}
+[ "$#" -gt 0 ] && shift
+{
+    printf 'wpa_cli p=%s i=%s cmd=%s' "$pdir" "$iface" "$cmd"
+    for _a in "$@"; do printf ' %s' "$_a"; done
+    printf '\n'
+} >>"$CALLS"
+
+good_ssid() {
+    _gss=$1
+    [ -n "$_gss" ] || return 1
+    for _g in ${FAKE_GOOD_SSIDS:-MyRouter-2.4G MyRouter-5G}; do
+        [ "$_g" = "$_gss" ] && return 0
+    done
+    return 1
+}
+
+unquote() {
+    _uq=$1
+    case "$_uq" in
+        \"*\") _uq=${_uq#\"}; _uq=${_uq%\"} ;;
+    esac
+    printf '%s' "$_uq"
+}
+
+conf_ssid() {
+    [ -r "$1" ] || return 0
+    awk '
+        /^[[:space:]]*ssid=/ {
+            v = $0
+            sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v)
+            sub(/[[:space:]]*$/, "", v)
+            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+            print v
+            exit
+        }' "$1" 2>/dev/null
+}
+
+ssid_of_id() {
+    case "$1" in
+        0) [ "${FAKE_PREV_CONNECTED:-0}" = "1" ] && printf '%s' "${FAKE_PREV_SSID:-HomeNet}" ;;
+        *) cat "$RT/net${1}_ssid" 2>/dev/null ;;
+    esac
+}
+
+set_cur() {
+    CUR_ID=""
+    CUR_SSID=""
+    if [ -f "$RT/selected" ]; then
+        CUR_ID=$(cat "$RT/selected" 2>/dev/null)
+        CUR_SSID=$(ssid_of_id "$CUR_ID")
+        return 0
+    fi
+    if [ -f "$RT/wpa.running" ] && [ -f "$RT/wpa.conf" ]; then
+        CUR_ID=0
+        CUR_SSID=$(conf_ssid "$(cat "$RT/wpa.conf" 2>/dev/null)")
+        return 0
+    fi
+    if [ "${FAKE_PREV_CONNECTED:-0}" = "1" ]; then
+        CUR_ID=0
+        CUR_SSID=${FAKE_PREV_SSID:-HomeNet}
+    fi
+    return 0
+}
+
+case "$cmd" in
+    ping)
+        if [ "${FAKE_WPA_PING:-ok}" = "fail" ]; then
+            echo "ping: command failed" >&2
+            exit 1
+        fi
+        echo PONG
+        ;;
+    status)
+        set_cur
+        if [ -n "$CUR_SSID" ] && good_ssid "$CUR_SSID"; then
+            printf 'bssid=aa:bb:cc:dd:ee:01\nfreq=2412\nssid=%s\nid=%s\nwpa_state=COMPLETED\n' \
+                "$CUR_SSID" "${CUR_ID:-0}"
+        else
+            printf 'wpa_state=DISCONNECTED\n'
+        fi
+        ;;
+    signal_poll)
+        echo "RSSI=-45"
+        ;;
+    scan)
+        echo OK
+        ;;
+    scan_results)
+        if [ -n "${FAKE_SCAN_RESULTS:-}" ] && [ -r "$FAKE_SCAN_RESULTS" ]; then
+            cat "$FAKE_SCAN_RESULTS"
+        else
+            exit 1
+        fi
+        ;;
+    add_network)
+        echo "${FAKE_ADD_ID:-1}"
+        ;;
+    set_network)
+        _sn_id=${1:-1}
+        _sn_key=${2:-}
+        _sn_val=${3:-}
+        case "$_sn_key" in
+            ssid) unquote "$_sn_val" >"$RT/net${_sn_id}_ssid" ;;
+        esac
+        echo OK
+        ;;
+    select_network)
+        printf '%s\n' "${1:-0}" >"$RT/selected"
+        echo OK
+        ;;
+    enable_network|disable_network|reassociate|terminate|save_config)
+        echo OK
+        ;;
+    remove_network)
+        _rn_id=${1:-}
+        rm -f "$RT/net${_rn_id}_ssid"
+        if [ -f "$RT/selected" ] && [ "$(cat "$RT/selected" 2>/dev/null)" = "$_rn_id" ]; then
+            rm -f "$RT/selected"
+        fi
+        echo OK
+        ;;
+    disconnect)
+        rm -f "$RT/selected"
+        echo OK
+        ;;
+    list_networks)
+        printf 'network id / ssid / bssid / flags\n'
+        printf '0\t%s\tany\t[ENABLED]\n' "${FAKE_PREV_SSID:-HomeNet}"
+        if [ -f "$RT/net1_ssid" ]; then
+            printf '1\t%s\tany\t[ENABLED]\n' "$(cat "$RT/net1_ssid")"
+        fi
+        ;;
+    *)
+        echo "UNKNOWN_COMMAND $cmd" >&2
+        exit 1
+        ;;
+esac
+exit 0

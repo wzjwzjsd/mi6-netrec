@@ -1,0 +1,11 @@
+#!/bin/sh
+# fake sleep for tools/nura/tests/test-runtime.sh:
+#   * whole-second waits (wait_for / restore loops / watchdog) return
+#     immediately so fixed-budget poll loops finish quickly;
+#   * fractional waits (WIFI_POLL_INTERVAL=0.02 used by wifi_connect's caller
+#     while it waits for the background worker) really sleep so the caller
+#     cannot spin through WIFI_CONNECT_DEADLINE before the worker even starts.
+case "${1:-}" in
+    *.*) exec "${FAKE_REAL_SLEEP:-/bin/sleep}" "$1" ;;
+esac
+exit 0

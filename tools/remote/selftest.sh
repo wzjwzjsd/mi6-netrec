@@ -119,6 +119,7 @@ cp "$FIX/recovery-backup.img" "$FAKE/backup/partitions/recovery.img"
 cp "$FIX/boot-backup.img" "$FAKE/backup/partitions/boot.img"
 mkdir -p "$FAKE/cache/images"
 cp "$FIX/recovery-backup.img" "$FAKE/cache/recovery-orig.img"
+mk_zeros "$FAKE/cache/recovery-orig-truncated.img" 1048576 "ANDROID!"
 
 # 待刷镜像
 mk_bootimg "$FIX/netrec-test.img" 262144
@@ -126,6 +127,7 @@ mk_bootimg "$FIX/boot-new.img" 262144
 mk_zeros "$FIX/notbootimg.zip" 131072 "PK"
 mk_ext4 "$FIX/system.raw" 524288
 mk_zeros "$FIX/huge.img" 71303168 "ANDROID!"    # 68 MiB > 64 MiB recovery
+mk_zeros "$FIX/recovery-truncated.img" 1048576 "ANDROID!"   # 截断备份（1 MiB ≠ 64 MiB）
 printf 'this is a test payload for put-file\n' > "$FIX/payload.bin"
 head -c 1048576 /dev/urandom >> "$FIX/payload.bin"
 
@@ -154,17 +156,43 @@ HUGE_MD5="$(md5sum "$FIX/huge.img" | cut -d' ' -f1)"
 REC_BACKUP_MD5="$(md5sum "$FIX/recovery-backup.img" | cut -d' ' -f1)"
 BOOT_BACKUP_MD5="$(md5sum "$FIX/boot-backup.img" | cut -d' ' -f1)"
 
+# 主机备份“尺寸对但内容坏/清单不符”夹具（P1-11：清单 md5 复核）
+mkdir -p "$FIX/badbackup/partitions"
+cp "$FIX/recovery-backup.img" "$FIX/badbackup/partitions/recovery.img"
+python3 - "$FIX/badbackup/partitions/recovery.img" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, 'r+b') as f:
+    f.seek(100)
+    b = f.read(1)
+    f.seek(100)
+    f.write(bytes([b[0] ^ 0xFF]))
+PY
+printf '%s  recovery.img\n' "$REC_BACKUP_MD5" > "$FIX/badbackup/manifest_partitions.md5"
+
 head1 "=== tools/remote selftest（离线假设备，不连手机）==="
 say "假设备: $FAKE"
 say "夹具  : $FIX"
 
 # ---------------------------------------------------------------------------
 head1 "[A] 静态检查"
-t_begin "A1 bash -n 所有脚本"
+t_begin "A1 bash -n tools/remote 脚本与 fake 工具"
 t_run bash -c 'rc=0; for f in "$@"; do bash -n "$f" || rc=1; done; exit $rc' _ \
-    "$RTOOLS"/remote-common.sh "$RTOOLS"/put-file.sh "$RTOOLS"/flash-partition.sh \
-    "$RTOOLS"/collect-logs.sh "$RTOOLS"/fb-screenshot.sh "$RTOOLS"/dev-loop.sh \
-    "$RTOOLS"/rssh.sh "$TESTBIN"/fake-ssh "$TESTBIN"/fake-scp "$TESTBIN"/fake-adb
+    "$RTOOLS"/*.sh "$TESTBIN"/fake-ssh "$TESTBIN"/fake-scp "$TESTBIN"/fake-adb "$TESTBIN"/test-*.sh
+t_rc 0; t_end
+
+t_begin "A1b nura 运行脚本 bash -n（netrec-ssh/netrec-wifi 等；P2）"
+t_run bash -c 'rc=0; for f in "$@"; do bash -n "$f" || rc=1; done; exit $rc' _ \
+    "$ROOT_DIR"/tools/nura/netrec-common.sh "$ROOT_DIR"/tools/nura/netrec-devs.sh \
+    "$ROOT_DIR"/tools/nura/netrec-fw.sh "$ROOT_DIR"/tools/nura/netrec-gui.sh \
+    "$ROOT_DIR"/tools/nura/netrec-net.sh "$ROOT_DIR"/tools/nura/netrec-ssh.sh \
+    "$ROOT_DIR"/tools/nura/netrec-wifi.sh "$ROOT_DIR"/tools/nura/netrec-watchdog.sh \
+    "$ROOT_DIR"/tools/nura/netrec-ctl "$ROOT_DIR"/tools/nura/init \
+    "$ROOT_DIR"/tools/nura/selftest-host.sh "$ROOT_DIR"/tools/nura/etc/profile
+t_rc 0; t_end
+
+t_begin "A1c gui-netrec-ctl.sh 路径存在（R22 并行修改，仅查存在；P2）"
+t_run test -f "$ROOT_DIR/tools/nura/gui-netrec-ctl.sh"
 t_rc 0; t_end
 
 t_begin "A2 python 语法（http-serve.py）"
@@ -175,11 +203,36 @@ t_begin "A3 默认不写设备（EXECUTE=0 审计）"
 t_run bash -c "grep -q '^EXECUTE=0' '$RTOOLS/flash-partition.sh' && grep -q 'DRY_RUN=1' '$RTOOLS/flash-partition.sh'"
 t_rc 0; t_end
 
+t_begin "A3b 终止/退出语义静态审计（P0-3）"
+t_run bash -c '
+  f="$1"
+  ! grep -q "rc_bad \"内部错误：recovery 设备与关键分区相同" "$f" &&
+  grep -q "rc_die \"内部错误：recovery 设备与关键分区相同" "$f" &&
+  grep -q "if rc_summary; then exit 0; else exit 1; fi" "$f"
+' _ "$RTOOLS/flash-partition.sh"
+t_rc 0; t_end
+
 for tool in put-file flash-partition collect-logs fb-screenshot dev-loop; do
     t_begin "A4 $tool --help 用法"
     t_run bash "$RTOOLS/$tool.sh" --help
     t_rc 2; t_end
 done
+
+t_begin "A5 rc_summary：有 FAIL 返回非零、无 FAIL 返回零（P0-3 基础）"
+t_run bash -c '
+  . "$1/remote-common.sh"
+  NO_COLOR=1
+  rc_bad "x" >/dev/null
+  if rc_summary >/dev/null; then exit 1; fi
+  RC_PASS=0; RC_WARN=0; RC_FAIL=0
+  rc_ok "x" >/dev/null
+  rc_summary >/dev/null
+' _ "$RTOOLS"
+t_rc 0; t_end
+
+t_begin "A6 flash-recovery dd 输出解析 fixture（BSD/toybox/records；P1-10）"
+t_run bash "$TESTBIN/test-flash-recovery-parse.sh"
+t_rc 0; t_has "PASS  BSD"; t_has "PASS  toybox"; t_has "RESULT: OK"; t_end
 
 # ---------------------------------------------------------------------------
 head1 "[B] ssh 通道与分区发现（LUN 字母漂移）"
@@ -206,6 +259,24 @@ t_begin "B5 ssh 不可达（FAKE_SSH_FAIL=1）→ 明确失败"
 t_run env FAKE_SSH_FAIL=1 bash "$RTOOLS/flash-partition.sh" --partition recovery \
     --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5"
 t_rc 1; t_has "ssh 不可达"; t_has "排查"; t_end
+
+t_begin "B6 流式写 dd 失败 → 函数非零（P1-9：不再被 ; sync 掩盖）"
+rm -f "$FAKE/dev/sdb1.img"
+t_run env FAKE_FAIL_STREAM=1 bash -c '
+  . "$1/remote-common.sh"
+  rc_ssh_setup
+  if rc_remote_stream_to_dev "$2" /dev/sdb1; then echo "STREAM_RC=0"; exit 0; else echo "STREAM_RC=$RC_STREAM_RC"; exit 1; fi
+' _ "$RTOOLS" "$FIX/netrec-test.img"
+t_rc 1; t_has "STREAM_RC=1"; t_end
+
+t_begin "B7 流式写成功 → 函数零且设备内容一致（P1-9）"
+rm -f "$FAKE/dev/sdb2.img"
+t_run bash -c '
+  . "$1/remote-common.sh"
+  rc_ssh_setup
+  if rc_remote_stream_to_dev "$2" /dev/sdb2; then echo "STREAM_RC=0"; exit 0; else echo "STREAM_RC=$RC_STREAM_RC"; exit 1; fi
+' _ "$RTOOLS" "$FIX/netrec-test.img"
+t_rc 0; t_has "STREAM_RC=0"; t_cmp "$FIX/netrec-test.img" "$FAKE/dev/sdb2.img"; t_end
 
 # ---------------------------------------------------------------------------
 head1 "[C] put-file：三条通道 + 校验 + 幂等"
@@ -308,6 +379,36 @@ t_begin "D10 无可写入镜像路径（设备 /dev/zero 被白名单拦）"
 t_run bash "$RTOOLS/flash-partition.sh" --partition recovery --image /dev/zero
 t_rc 1; t_has "白名单"; t_end
 
+t_begin "D11 显式 --dry-run 合法且不写设备（P1-17）"
+rm -f "$FAKE/dev/sda15.img"
+t_run bash "$RTOOLS/flash-partition.sh" --partition recovery --image "$FIX/netrec-test.img" \
+    --expected-md5 "$REAL_MD5" --dry-run
+t_rc 0; t_has "DRY-RUN 模式"; t_has "dry-run 通过"; t_nofile "$FAKE/dev/sda15.img"; t_end
+
+t_begin "D12 --dry-run 与 --execute 互斥 → rc2 且不写（P1-17）"
+t_run bash "$RTOOLS/flash-partition.sh" --partition recovery --image "$FIX/netrec-test.img" \
+    --expected-md5 "$REAL_MD5" --dry-run --execute
+t_rc 2; t_has "互斥"; t_end
+
+t_begin "D13 设备回滚源截断（尺寸≠分区）→ 拒绝（P1-11）"
+t_run bash "$RTOOLS/flash-partition.sh" --partition recovery \
+    --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5" \
+    --backup-dev /cache/recovery-orig-truncated.img
+t_rc 1; t_has "设备回滚源尺寸不符"; t_not "dry-run 通过"; t_end
+
+t_begin "D14 主机回滚源截断（尺寸≠分区）→ 拒绝（P1-11）"
+t_run bash "$RTOOLS/flash-partition.sh" --partition recovery \
+    --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5" \
+    --backup-host "$FIX/recovery-truncated.img"
+t_rc 1; t_has "主机回滚源尺寸不符"; t_not "dry-run 通过"; t_end
+
+t_begin "D14b 主机备份尺寸对但 md5 与清单不符 → 拒绝（P1-11）"
+t_run env MI6_BACKUP_DIR="$FIX/badbackup" HOST_BACKUP_DIR="$FIX/badbackup/partitions" \
+    BACKUP_MANIFEST="$FIX/badbackup/manifest_partitions.md5" \
+    bash "$RTOOLS/flash-partition.sh" --partition recovery \
+    --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5"
+t_rc 1; t_has "md5 与清单不一致"; t_not "dry-run 通过"; t_end
+
 # ---------------------------------------------------------------------------
 head1 "[E] flash-partition：执行 + 回读 + 回滚"
 t_begin "E1 设备驻留 dd 写入 recovery 成功 + 回读 md5"
@@ -332,13 +433,20 @@ rm -f "$FAKE/dev/sda15.img" "$FAKE/.state/corrupt_used"
 t_run env FAKE_CORRUPT_ONCE=1 FAKE_CORRUPT_SIZE=262144 bash "$RTOOLS/flash-partition.sh" --partition recovery \
     --image /cache/images/netrec-test.img --expected-md5 "$REAL_MD5" \
     --execute --yes --auto-rollback
-t_rc 5; t_has "自动回滚完成并校验通过"; t_cmp "$FIX/recovery-backup.img" "$FAKE/dev/sda15.img"; t_end
+t_rc 5; t_has "自动回滚完成并校验通过"; t_has "整分区 67108864 B 回读"
+t_cmp "$FIX/recovery-backup.img" "$FAKE/dev/sda15.img"; t_end
 
 t_begin "E4 dd 失败 → rc3 + 回滚提示"
 rm -f "$FAKE/dev/sda15.img"
 t_run env FAKE_FAIL_WRITE=1 bash "$RTOOLS/flash-partition.sh" --partition recovery \
     --image /cache/images/netrec-test.img --expected-md5 "$REAL_MD5" --execute --yes
 t_rc 3; t_has "写入失败"; t_has "回滚命令"; t_end
+
+t_begin "E4b 流式 dd 失败 → rc3（P1-9：失败不再拖到回读）"
+rm -f "$FAKE/dev/sda15.img"
+t_run env FAKE_FAIL_STREAM=1 bash "$RTOOLS/flash-partition.sh" --partition recovery \
+    --stream --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5" --execute --yes
+t_rc 3; t_has "流式写入失败"; t_has "写入失败"; t_has "回滚命令"; t_end
 
 # 关键分区 boot：精确 undo 点（假分区内容 == 假主机备份）
 rm -f "$FAKE/dev/sde40.img"; cp "$FIX/boot-backup.img" "$FAKE/dev/sde40.img"
@@ -383,6 +491,34 @@ rm -f "$FAKE/dev/sda15.img"
 t_run env NETREC_DEV_RECOVERY=/dev/sda15 bash "$RTOOLS/flash-partition.sh" \
     --partition recovery --image /cache/images/netrec-test.img --expected-md5 "$REAL_MD5"
 t_rc 0; t_has "显式覆盖 recovery=/dev/sda15"; t_end
+
+t_begin "E11 NETREC_DEV_BOOT=<recovery 设备> → 冲突拒绝（P0-3）"
+t_run env NETREC_DEV_BOOT=/dev/sda15 bash "$RTOOLS/flash-partition.sh" \
+    --partition boot --allow-critical --image "$FIX/boot-new.img" --expected-md5 "$BOOT_NEW_MD5"
+t_rc 1; t_has "设备覆盖冲突"; t_has "recovery"; t_not "dry-run 通过"; t_end
+
+t_begin "E12 NETREC_DEV_RECOVERY=<boot 设备> → 冲突拒绝（P0-3）"
+t_run env NETREC_DEV_RECOVERY=/dev/sde40 bash "$RTOOLS/flash-partition.sh" \
+    --partition recovery --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5"
+t_rc 1; t_has "设备覆盖冲突"; t_has "boot"; t_not "dry-run 通过"; t_end
+
+t_begin "E13 覆盖到与 recovery 区间重叠的 64MiB 设备 → 拒绝（P0-3）"
+t_run env FAKE_EXTRA_PARTS="sda90:131072:270000" NETREC_DEV_BOOT=/dev/sda90 \
+    bash "$RTOOLS/flash-partition.sh" --partition boot --allow-critical \
+    --image "$FIX/boot-new.img" --expected-md5 "$BOOT_NEW_MD5"
+t_rc 1; t_has "区间冲突"; t_has "重叠"; t_not "dry-run 通过"; t_end
+
+t_begin "E14 NETREC_DEV_BOOT=<persist 设备>（同尺寸已知分区）→ 拒绝"
+t_run env NETREC_DEV_BOOT=/dev/sda14 bash "$RTOOLS/flash-partition.sh" \
+    --partition boot --allow-critical --image "$FIX/boot-new.img" --expected-md5 "$BOOT_NEW_MD5"
+t_rc 1; t_has "设备覆盖冲突"; t_has "persist"; t_end
+
+t_begin "E15 逃生口保留：LUN 漂移时覆盖正确设备仍可 dry-run 通过"
+t_run env FAKE_LUN_L0=sdb FAKE_LUN_L1=sdd FAKE_LUN_L2=sda FAKE_LUN_L3=sde \
+    FAKE_LUN_L4=sdc FAKE_LUN_L5=sdf NETREC_DEV_RECOVERY=/dev/sdb15 \
+    bash "$RTOOLS/flash-partition.sh" --partition recovery \
+    --image "$FIX/netrec-test.img" --expected-md5 "$REAL_MD5"
+t_rc 0; t_has "显式覆盖 recovery=/dev/sdb15"; t_has "dry-run 通过"; t_end
 
 # ---------------------------------------------------------------------------
 head1 "[F] collect-logs / fb-screenshot"

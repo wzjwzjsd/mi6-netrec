@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "fake dmesg: no kernel messages on host"
+exit 0

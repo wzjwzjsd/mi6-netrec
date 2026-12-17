@@ -125,6 +125,8 @@ CONF
     export WIFI_ASSOC_TIMEOUT=3
     export WIFI_POLL_INTERVAL=0.1
     export WIFI_CONNECT_DEADLINE=20
+    export WIFI_RESTORE_PREV_TIMEOUT=2
+    export WIFI_RESTORE_BOOT_TIMEOUT=2
     export WIFI_SCAN_WAIT=1
     export WIFI_SCAN_BUDGET=5
     export WIFI_IW_SCAN_TIMEOUT=3
@@ -140,6 +142,10 @@ CONF
     export FAKE_IW_EXPECT_I=wlan0
     export FAKE_IP_STATE="$CASE/fake/ip"
     export FAKE_UDHCPC_CALLS="$CASE/fake/udhcpc.calls"
+    export FAKE_KILL_CALLS="$CASE/fake/kill.calls"
+    # R23 P0-2: the worker writes the ONLINE marker on a successful connect;
+    # keep it inside the per-case temp dir (the device default is /run/...).
+    export NETREC_ONLINE="$CASE/run/netrec.online"
     export FAKE_WPA_PING=ok
     export FAKE_WPA_LINK=up
     export FAKE_WPA_COMPLETE_AFTER=1
@@ -149,6 +155,7 @@ CONF
     : >"$FAKE_WPA_CALLS"
     : >"$FAKE_UDHCPC_CALLS"
     : >"$FAKE_IP_STATE"
+    : >"$FAKE_KILL_CALLS"
 }
 
 setup_ctl_env() {
@@ -257,6 +264,8 @@ case_connect_open_ok() {
     assert_file_has profile_ssid "$WIFI_CACHE_CONF" 'ssid="Home Net"' || return 1
     assert_file_has profile_keymgmt "$WIFI_CACHE_CONF" 'key_mgmt=NONE' || return 1
     assert_eq profile_mode "$(stat -c %a "$WIFI_CACHE_CONF")" 600 || return 1
+    # R23 P0-2: GUI/connect success writes the ONLINE marker (watchdog disarm)
+    assert_file_has online_marker "$NETREC_ONLINE" '1' || return 1
 }
 
 case_connect_psk_ok() {

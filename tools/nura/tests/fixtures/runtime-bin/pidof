@@ -1,0 +1,15 @@
+#!/bin/sh
+# fake pidof for tools/nura/tests/test-runtime.sh: only wpa_supplicant is
+# tracked via $RT_STATE/wpa.running; everything else is "not running".
+RT=${RT_STATE:?RT_STATE not set}
+for _a in "$@"; do
+    case "$_a" in
+        wpa_supplicant)
+            if [ -f "$RT/wpa.running" ]; then
+                echo 4321
+                exit 0
+            fi
+            ;;
+    esac
+done
+exit 1

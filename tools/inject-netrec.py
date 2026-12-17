@@ -51,6 +51,14 @@ Usage examples::
         --delete '/sbin/charger' \
         --append /tmp/netrec-init-fragment.rc:/init.recovery.qcom.rc \
         --spec spec.json -o /tmp/netrec.img
+
+Notes:
+    * default output is a compact image (sections end at a page boundary);
+      ``--pad`` zero-fills the image up to ``--partition-size``.  Both build
+      verification and standalone ``--verify`` accept an all-zero tail, and a
+      padded build additionally verifies that the image fills the partition.
+    * ``--no-verify`` really skips the post-build verification; the JSON
+      report then records ``"verify": {"ok": null, "skipped": true, ...}``.
 """
 
 from __future__ import annotations
@@ -422,9 +430,13 @@ def run(args: argparse.Namespace) -> int:
               f"(image is not zero-padded; writing {len(image)} B is enough)")
 
     # ---- verification --------------------------------------------------
-    verify = verify_output(image, base, archive, originals,
-                           removed, out_codec, partition_size,
-                           expected_kernel=kernel)
+    if args.no_verify:
+        verify: Dict[str, Any] = {"ok": None, "skipped": True,
+                                  "reason": "--no-verify"}
+    else:
+        verify = verify_output(image, base, archive, originals,
+                               removed, out_codec, partition_size,
+                               expected_kernel=kernel, padded=args.pad)
     report = {
         "base_image": os.path.abspath(args.base),
         "base_image_md5": md5hex(base.data),
@@ -459,7 +471,7 @@ def run(args: argparse.Namespace) -> int:
             f.write("\n")
         print(f"report          : {args.report}")
 
-    if not verify["ok"]:
+    if not verify.get("skipped") and not verify["ok"]:
         raise InjectError("post-build verification FAILED: " +
                           "; ".join(verify["problems"][:10]))
 
@@ -468,10 +480,15 @@ def run(args: argparse.Namespace) -> int:
     elif args.output:
         bootimg._write_file_atomic(args.output, image)
         print(f"wrote           : {args.output} ({human(len(image))})")
-    print("verify          : OK — "
-          f"kernel identical, {verify['unchanged_entries']} unchanged "
-          f"entries byte-identical, {verify['expected_entries']} expected "
-          f"entries match, header fields preserved")
+    if verify.get("skipped"):
+        print("verify          : SKIPPED (--no-verify) — post-build "
+              "verification was NOT run")
+    else:
+        print("verify          : OK — "
+              f"kernel identical, {verify['unchanged_entries']} unchanged "
+              f"entries byte-identical, {verify['expected_entries']} expected "
+              f"entries match, header fields preserved"
+              + (", zero padding verified" if verify.get("padded") else ""))
     return 0
 
 
@@ -482,7 +499,8 @@ def verify_output(image: bytes,
                   removed: List[str],
                   codec: Optional[str],
                   partition_size: int,
-                  expected_kernel: Optional[bytes] = None) -> Dict[str, Any]:
+                  expected_kernel: Optional[bytes] = None,
+                  padded: bool = False) -> Dict[str, Any]:
     """Re-parse the produced image and compare everything against expectation."""
     result: Dict[str, Any] = {"ok": True, "problems": [], "checks": []}
 
@@ -521,7 +539,24 @@ def verify_output(image: bytes,
     check(out.id_valid(), "image id self-consistent")
     check(len(image) <= partition_size, "image fits recovery partition",
           f"{len(image)} > {partition_size}")
-    check(out.sections_end == len(image), "no unexpected trailing bytes")
+    trailing = image[out.sections_end:]
+    if padded:
+        check(len(image) == partition_size,
+              "padded image fills the recovery partition",
+              f"{len(image)} != {partition_size}")
+        check(out.sections_end <= len(image),
+              "boot sections fit inside the padded image",
+              f"sections_end={out.sections_end} file={len(image)}")
+        check(not any(trailing),
+              "trailing bytes are all-zero padding (--pad)",
+              f"{sum(1 for b in trailing if b)} non-zero byte(s) in "
+              f"{len(trailing)} B tail")
+        result["padded"] = True
+        result["padding_bytes"] = len(trailing)
+    else:
+        check(out.sections_end == len(image), "no unexpected trailing bytes",
+              f"sections_end={out.sections_end} file={len(image)}")
+        result["padded"] = False
 
     # ramdisk: decompress, parse, compare every entry
     try:
@@ -606,8 +641,16 @@ def verify_image(args: argparse.Namespace) -> int:
     for name in img.present_sections():
         add(f"{name} offset page-aligned",
             img.offsets()[name] % img.header.page_size == 0)
-    add("no unexpected trailing bytes", img.sections_end == len(img.data),
-        f"sections_end={img.sections_end} file={len(img.data)}")
+    trailing = img.trailing_bytes()
+    nonzero_tail = sum(1 for b in trailing if b)
+    add("no unexpected trailing bytes",
+        img.sections_end == len(img.data) or nonzero_tail == 0,
+        f"sections_end={img.sections_end} file={len(img.data)} "
+        f"nonzero_tail={nonzero_tail}")
+    if trailing:
+        print(f"  padding         : {len(trailing)} B trailing bytes "
+              f"({nonzero_tail} non-zero B"
+              + (", all-zero tail accepted)" if nonzero_tail == 0 else ")"))
 
     if args.expect_kernel:
         kimg = bootimg.BootImage.from_file(args.expect_kernel)
@@ -630,8 +673,6 @@ def verify_image(args: argparse.Namespace) -> int:
         for req in args.require or []:
             rel = cpio_newc.normalize_path(req)
             add(f"required entry present: /{rel}", arc.get(rel) is not None)
-        if args.append and False:
-            pass
 
     ok = all(good for _, good, _ in checks)
     print(f"verify          : {'OK — all checks passed' if ok else 'FAILED'}")

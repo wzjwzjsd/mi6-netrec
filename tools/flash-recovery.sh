@@ -200,6 +200,33 @@ device_md5_any() {
 show_adb() { logcmd "adb -s $ADB_SERIAL $1"; }
 show_root() { logcmd "adb -s $ADB_SERIAL shell '$ROOT_BIN 0 \"$1\"'"; }
 
+# 从 dd 输出解析实际传输字节数（成功打印字节数，失败返回 1）。
+#   * BSD/macOS dd : "N bytes transferred in ..."
+#   * Android toybox: "N bytes (38 M) copied, ..."（设备实际输出格式）
+#   * GNU coreutils : "N bytes copied, ..."
+#   * 兜底：没有 bytes 行时用 "N+M records in/out" * bs 估算（stage 已页对齐，M=0）
+# 注意：这只是写后 md5 校验前的快速自检，最终以 verify_readback 的整段 md5 为准。
+parse_dd_bytes() {
+  local out="$1" bs="${2:-0}" clean n rec
+  clean=$(printf '%s\n' "$out" | tr -d '\r')
+  n=$(printf '%s\n' "$clean" | grep -oE '^[[:space:]]*[0-9]+ bytes transferred' | head -n1 | awk '{print $1}')
+  if [ -z "$n" ]; then
+    n=$(printf '%s\n' "$clean" | grep -oE '^[[:space:]]*[0-9]+ bytes( \([^)]*\))? copied' | head -n1 | awk '{print $1}')
+  fi
+  if [ -z "$n" ]; then
+    rec=$(printf '%s\n' "$clean" | grep -oE '^[[:space:]]*[0-9]+\+[0-9]+ records out' | head -n1 | awk -F'+' '{print $1}')
+    if [ -z "$rec" ]; then
+      rec=$(printf '%s\n' "$clean" | grep -oE '^[[:space:]]*[0-9]+\+[0-9]+ records in' | head -n1 | awk -F'+' '{print $1}')
+    fi
+    rec="${rec//[!0-9]/}"; bs="${bs//[!0-9]/}"
+    if [ -n "$rec" ] && [ -n "$bs" ] && [ "$bs" -gt 0 ]; then
+      n=$((10#$rec * 10#$bs))
+    fi
+  fi
+  case "${n:-}" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$n"
+}
+
 # ---------------------------------------------------------------------------
 # 1. 前置检查：本地镜像与备份
 # ---------------------------------------------------------------------------
@@ -578,13 +605,17 @@ flash_partition() {
   local out; out=$(root_run "$(WRITE_CMD)")
   raw_log "$out"
   local bytes
-  bytes=$(printf '%s' "$out" | grep -oE '^[0-9]+ bytes transferred' | head -n1 | awk '{print $1}')
+  bytes=$(parse_dd_bytes "$out" "$BS" || true)
   if ! printf '%s' "$out" | grep -qF '[+] ROOT: uid=0'; then
     bad "写入命令没有拿到 root（exploit 失败？）——状态不确定，按“部分写入”处理"
     return 1
   fi
-  if [ "${bytes:-0}" != "$STAGE_SIZE" ]; then
-    bad "dd 传输字节数异常: ${bytes:-?} != 期望 $STAGE_SIZE"
+  if [ -z "$bytes" ]; then
+    bad "dd 输出中找不到传输字节数（BSD 'bytes transferred' / toybox 'bytes (…) copied' / records in/out 均未匹配）"
+    return 1
+  fi
+  if [ "$bytes" != "$STAGE_SIZE" ]; then
+    bad "dd 传输字节数异常: $bytes != 期望 $STAGE_SIZE"
     return 1
   fi
   ok "dd 完成: $bytes B 已写入 $PART_SYMLINK 并 sync/flushbus 落盘"
@@ -722,6 +753,11 @@ print_success() {
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
+# 允许测试脚本 source 本文件只取上述函数（如 parse_dd_bytes 的 fixture 单测）；
+# 只有直接执行时才跑主流程。
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  return 0
+fi
 init_log "$@"
 
 step "0. 配置与安全检查"

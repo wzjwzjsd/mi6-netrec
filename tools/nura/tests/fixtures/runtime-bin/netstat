@@ -1,0 +1,8 @@
+#!/bin/sh
+# fake netstat for tools/nura/tests/test-runtime.sh: FAKE_SSH_LISTEN=1 makes
+# ports 22 and 2222 appear as listening.
+if [ "${FAKE_SSH_LISTEN:-0}" = "1" ]; then
+    printf 'tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN\n'
+    printf 'tcp        0      0 :::2222                 :::*                    LISTEN\n'
+fi
+exit 0

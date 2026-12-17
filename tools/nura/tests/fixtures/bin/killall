@@ -1,0 +1,5 @@
+#!/bin/sh
+# fake `killall` for the host unit tests — never signals real host processes.
+# Records the call (FAKE_KILL_CALLS) and returns 0.
+[ -n "${FAKE_KILL_CALLS:-}" ] && printf 'killall %s\n' "$*" >>"$FAKE_KILL_CALLS"
+exit 0

@@ -1,0 +1,8 @@
+state=running
+percent=50
+written=4194304
+total=8388608
+speed=41943040
+image=test-recovery.img
+dryrun=1
+message=写入中 dd bs=4M conv=fsync

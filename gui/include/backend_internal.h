@@ -34,5 +34,6 @@ void backend_shell_init(netrec_backend_t *b, netrec_state_t *st);
 void backend_shell_poll(netrec_backend_t *b, netrec_state_t *st);
 int  backend_shell_action(netrec_backend_t *b, netrec_state_t *st,
                           netrec_action_t act, const char *arg);
+int  backend_shell_quiescent(netrec_backend_t *b);
 
 #endif /* NETREC_BACKEND_INTERNAL_H */

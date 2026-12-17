@@ -1,0 +1,3 @@
+rollback_running=0
+rollback_done=1
+rollback_msg=备份镜像不存在

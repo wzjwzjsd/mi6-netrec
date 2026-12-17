@@ -1,0 +1,7 @@
+state=error
+percent=0
+written=0
+total=0
+image=test-recovery.img
+dryrun=1
+error=镜像不存在: /nonexistent/test-recovery.img

@@ -110,7 +110,7 @@ EOF
 bash "$T/devs-test.sh" >"$T/devs.out" 2>&1 || true
 grep -E '^(cache|misc|modem|fsg|fsc|modemst1|modemst2)=' "$T/devs.out" || true
 t "cache discovered (sda16)" want_eq "$(sed -n 's/^cache=//p' "$T/devs.out")" "sda16"
-t "misc discovered (sda9, same LUN as cache)" want_eq "$(sed -n 's/^misc=//p' "$T/devs.out")" "sda9"
+t "misc discovered ($DEV/sda9, same LUN as cache)" want_eq "$(sed -n 's/^misc=//p' "$T/devs.out")" "$DEV/sda9"
 t "modem discovered (sde41)" want_eq "$(sed -n 's/^modem=//p' "$T/devs.out")" "sde41"
 t "rmtfs fsg -> sde34" want_eq "$(sed -n 's/^fsg=//p' "$T/devs.out")" "../../sde34"
 t "rmtfs modemst1 -> sdf4" want_eq "$(sed -n 's/^modemst1=//p' "$T/devs.out")" "../../sdf4"
@@ -145,7 +145,6 @@ for req in init bin/busybox.static bin/sh sbin/wpa_supplicant usr/sbin/dropbear 
            usr/bin/rmtfs usr/bin/tqftpserv usr/bin/pd-mapper usr/bin/diag-router \
            lib/modules/6.0.0/modules.dep etc/netrec/netrec.conf \
            etc/netrec/netrec-watchdog.sh sbin/netrec-ctl \
-           lib/firmware/qcom/msm8998/xiaomi/mba.mbn \
            lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin; do
     [ -e "$T/$req" ] && PASS=$((PASS+1)) && printf '  \033[1;32mPASS\033[0m ramdisk has %s\n' "$req" \
         || { FAIL=$((FAIL+1)); printf '  \033[1;31mFAIL\033[0m ramdisk missing %s\n' "$req"; }
@@ -153,8 +152,12 @@ done
 t "/init shebang" bash -c "head -n1 '$T/init' | grep -qx '#!/bin/sh'"
 t "/init executable bit" bash -c "[ -x '$T/init' ]"
 t "/bin/sh resolves inside ramdisk" bash -c "[ -e '$T/bin/sh' ]"
-t "authorized_keys non-empty" bash -c "[ -s '$T/root/.ssh/authorized_keys' ]"
-t "modem.mbn absent from image" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/modem.mbn"
+t "authorized_keys present (may be empty: keyless build)" bash -c "[ -f '$T/root/.ssh/authorized_keys' ]"
+t "modem.mbn absent from image (firmware-free)" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/modem.mbn"
+t "mba.mbn absent from image (firmware-free)" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/mba.mbn"
+t "wlanmdsp.mbn absent from image (firmware-free)" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/wlanmdsp.mbn"
+t "modemuw.jsn absent from image (firmware-free)" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/modemuw.jsn"
+t "ipa_fws.mbn absent from image (IPA blacklisted)" want_no_file "$T/lib/firmware/qcom/msm8998/xiaomi/ipa_fws.mbn"
 t "no absolute symlink escapes in ramdisk" bash -c \
     "! find '$T' -path '$T/img' -prune -o -type l -lname '/*' -print | grep -q ."
 t "no firmware symlinks in image" bash -c "[ \$(find '$T/lib/firmware' -type l | wc -l) -eq 0 ]"

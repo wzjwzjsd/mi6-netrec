@@ -1,0 +1,1 @@
+error=未找到 misc 分区，无法写入 boot-recovery

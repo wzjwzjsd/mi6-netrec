@@ -33,3 +33,12 @@ int backend_action(netrec_backend_t *b, netrec_state_t *st,
         return backend_mock_action(b, st, act, arg);
     return backend_shell_action(b, st, act, arg);
 }
+
+int backend_quiescent(netrec_backend_t *b)
+{
+    if (!b)
+        return 1;
+    if (b->kind == BE_MOCK)
+        return 1;
+    return backend_shell_quiescent(b);
+}

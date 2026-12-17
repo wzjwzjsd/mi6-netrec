@@ -2,10 +2,12 @@
 # /init — Nura (postmarketOS) v26.06 sagit network recovery, R13.
 #
 # Runs as PID 1 from the boot.img initramfs (gzip cpio) in the recovery slot.
-# Safety net: if wlan0 + static IP + sshd are not up within NETREC_TIMEOUT
-# seconds, netrec-watchdog clears the Android bootloader control block (misc
-# partition, first 4 KiB) and forces a reboot back into the normal Android
-# system, so a broken recovery image cannot lock us out (no USB/fastboot).
+# Safety net: if the recovery is not online within NETREC_TIMEOUT seconds
+# (default 240, /etc/netrec/netrec.conf), netrec-watchdog clears the Android
+# bootloader control block (misc partition, first 4 KiB) and forces a reboot
+# back into the normal Android system, so a broken recovery image cannot lock
+# us out (no USB/fastboot).  "Online" = ONLINE marker OR (wlan0 usable IPv4 AND
+# sshd listening); see netrec_is_online() in netrec-common.sh.
 #
 # Persistent debug channel: /cache/nura-netrec.log + /cache/nura-dmesg.log
 # (cache = Android ext4 /dev/sda16, 256 MiB, mountable from mainline).
@@ -85,7 +87,7 @@ dump_dmesg
 
 # ------------------------------------------------------------- watchdog ---
 /etc/netrec/netrec-watchdog.sh &
-log "watchdog: armed (${NETREC_TIMEOUT}s deadline for wlan0+IP+sshd)"
+log "watchdog: armed (${NETREC_TIMEOUT}s deadline for ONLINE or wlan0 IP + sshd)"
 
 # --------------------------------------------------------------- /cache ---
 stage 1 "mount /cache (ext4, Android sda16)"
@@ -172,8 +174,8 @@ dump_dmesg
 # ------------------------------------------------------------- networking --
 stage 3 "network bring-up (qrtr/rmtfs/ath10k/wpa/sshd)"
 /etc/netrec/netrec-net.sh full
-if [ -f "$ONLINE" ]; then
-    log "init: online flag present, entering supervision loop"
+if netrec_is_online; then
+    log "init: online confirmed (ONLINE marker or wlan0 IP + sshd), entering supervision loop"
 else
     log "init: network NOT online; watchdog will fall back to Android at deadline"
 fi
