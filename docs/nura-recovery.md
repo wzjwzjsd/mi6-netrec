@@ -315,7 +315,7 @@ R14 的触屏 GUI 已合入本镜像：
 
 | 路径 | 内容 |
 |---|---|
-| `/usr/bin/netrec-gui` | aarch64 静态 ELF（R14 初版 1,255,952 B；R18 加入 Wi-Fi 扫描/连接页后约 2.0 MB / 1,989,280 B，以 `tools/nura/netrec-gui` 为准；musl，LVGL fbdev 后端） |
+| `/usr/bin/netrec-gui` | aarch64 静态 ELF（R14 初版 1,255,952 B；R18 加入 Wi-Fi 扫描/连接页后约 2.0 MB；R22 重建后 2,022,496 B（md5 `30fe73d514b33bca7ccd7c75f18b34a6`），以 `tools/nura/netrec-gui` 为准；musl，LVGL fbdev 后端） |
 | `/usr/share/netrec/netrec-gui.sh` | 启动器：解绑 fbcon、等 `/dev/fb0`（≤15s）、自动探测 rmi4 触摸（≤10s），再 exec GUI |
 | `/usr/share/netrec/netrec-ctl.sh` | GUI ↔ recovery 的唯一桥（status/images/flash/rollback/reboot 的 key=value 协议） |
 | `/etc/netrec/netrec.conf` | 已加 GUI 段：`FLASH_DRYRUN=1`、`ROLLBACK_EXECUTE=0`、镜像目录 `/images /cache/images`、目标分区 `/dev/sda15`、日志 `/cache/nura-netrec.log` |

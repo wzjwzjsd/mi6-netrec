@@ -16,7 +16,7 @@ Material 错误对话框（原因+重试）、断开/刷新/返回。设备后�
 `netrec-ctl.sh wifi-*` 协议异步轮询（不阻塞 UI）；mock 后端提供 6 个确定性场景。
 规格见 `docs/gui-design.md` §2.2，截图在 `artifacts/gui-screenshots-v3/`。
 
-R22（2026-12-17 审阅修复）统一 flash-status 协议键名、把 ctl 调用改为异步轮询、修 `FLASH_CANCEL`/重启到 Recovery/触摸 fd 等问题（详见 README §10 / `docs/gui-design.md`）；R22 新增测试用例后的实际项数以 `./build.sh` 输出为准。
+R22（2026-12-17 审阅修复）统一 flash-status 协议键名（`state/percent/written/total/speed/image/dryrun/message/error`，C 端兼容旧 `flash_*`）、把 ctl 调用改为异步轮询（slow fixture 下主线程最坏 poll 由 1718 ms 降到 1 ms）、修 `FLASH_CANCEL`（新增「已中止」状态）、重启到 Recovery（MISC 设备解析）、触摸 fd 与 capture 退出码等问题；字体子集 277→286 字符（纳入 ctl 中文文案）。详见 `docs/gui-design.md` 的 R22 章节与 README §10。
 
 ```
 gui/
@@ -38,7 +38,7 @@ gui/
 │   │   ├── platform_fbdev.c  # 设备：/dev/fb0 (XRGB8888/RGB565) + evdev 触摸
 │   │   └── platform_dummy.c  # 无头：渲染到内存并保存 BMP（截图/qemu 自检）
 │   └── font/             # 生成字体：Noto SC 子集 24/28/bold28/bold32/bold56 + num96
-│                         #   + Material Icons 48/96 + 键盘字体 kb28（约 5 MB C 源）
+│                         #   + Material Icons 48/96 + 键盘字体 kb28（约 5.8 MB C 源）
 ├── scripts/
 │   ├── netrec-ctl.sh     # ★ GUI ↔ 恢复环境的唯一命令接口（POSIX sh）
 │   ├── netrec-gui.sh     # 设备启动脚本：解绑 fbcon、等 fb0、多源找触摸（R15b）
@@ -64,9 +64,10 @@ cd gui
 ./build.sh run               # 打开 540x960 窗口（1080x1920 逻辑分辨率）
 
 ./build.sh shots             # 生成截图到 ../artifacts/gui-screenshots-v3/*.png
-./build.sh test              # launcher 触摸检测测试（37 项，假 /sys /proc /dev）
-./build.sh probe             # UI 点击链路冒烟测试（mock+dummy，30 项断言）
-./build.sh shell-probe       # backend_shell Wi-Fi/flash 协议与异步轮询测试（R18 时 22 项断言；R22 审阅修复新增用例后以实际输出为准）
+./build.sh test              # launcher 触摸检测测试（37 tests, 37 passed；假 /sys /proc /dev）
+./build.sh probe             # UI 点击链路冒烟测试（mock+dummy，30 PASS / 0 FAIL）
+./build.sh shell-probe       # backend_shell Wi-Fi/flash 协议与异步轮询测试（226 项全 PASS：129 PASS + 97 ok）
+./build.sh ctl-test          # 只跑 flash/ctl fixture 与两个 ctl host 测试（R22 新增）
 ```
 
 交互：鼠标=手指；键盘 `←/→` 翻页、`Enter` 主操作、`1`–`5` 直达页面、`Esc` 返回/退出。
@@ -75,7 +76,7 @@ cd gui
 ## 构建 aarch64 静态二进制
 
 ```sh
-./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，约 2.0 MB / 1,989,280 B）
+./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，约 2.02 MB / 2,022,496 B；md5 30fe73d514b33bca7ccd7c75f18b34a6）
 qemu-aarch64-static bin/netrec-gui-aarch64 --version
 qemu-aarch64-static bin/netrec-gui-aarch64 --backend mock --shot /tmp/shots
 ```
@@ -159,6 +160,7 @@ wifi-disconnect  wifi-disconnect|ok
 `09-wifi-scanning` `10-wifi-list` `11-wifi-password` `12-wifi-connecting`
 `13-wifi-connected` `14-wifi-error`（Wi-Fi 6 状态）。
 v2 截图保留在 `artifacts/gui-screenshots-v2/`，v1 在 `artifacts/gui-screenshots/` 作对照。
+注（R22）：截图数量仍为 14；R22 未重跑 `shots`，`07-flash-done.png` 是旧版（done 页新增 ctl message 行前）；R22 回归图未随公开仓库发布。
 
 ## 修改 UI 文案 / 图标后
 
@@ -171,7 +173,7 @@ bash tools/gen-fonts.sh && ./build.sh host && ./build.sh shots
 make -j8 TARGET=host && ./build.sh shots
 ```
 
-字体只包含 UI 实际用到的 **277** 个非 ASCII 字符（3 个正文字号 + 2 个标题字号）+ ASCII，
+字体只包含 UI 实际用到的 **286** 个非 ASCII 字符（3 个正文字号 + 2 个标题字号；R22 起含 `scripts/netrec-ctl.sh` 的 ctl 中文文案）+ ASCII，
 外加键盘字体 `ui_font_kb_28`（ASCII + 把 Material 图标重映射到 LVGL `LV_SYMBOL_*`
-码点，保证系统键盘的退格/回车/箭头/对勾不是豆腐块）。字体 C 源约 5.1 MB；
-aarch64 静态二进制约 2.0 MB（R18 后实测 1,989,280 B；R22 重建后以 `ls -l bin/netrec-gui-aarch64` 为准）。
+码点，保证系统键盘的退格/回车/箭头/对勾不是豆腐块）。字体 C 源约 5.8 MB；
+aarch64 静态二进制约 2.02 MB（2,022,496 B，md5 `30fe73d514b33bca7ccd7c75f18b34a6`，与 `tools/nura/netrec-gui` cmp 一致）。

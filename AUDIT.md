@@ -62,7 +62,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 |---|---|---|
 | `recon/**` | 20 文件 / ~340 KB | 内部侦察证据簿：含真实设备 IP/MAC/序列号、主机路径、SSH 公钥指纹、刷机日志等 |
 | `artifacts/**` | 未进入 archive（源仓库根 `.gitignore` 已排除；工作区 1.5 GB） | recovery 镜像成品、GUI 截图、boot/dmesg 日志、探测结果、备份相关、`*.img` |
-| `tools/nura/netrec-gui` | 1.99 MB | aarch64 二进制（GUI 静态可执行文件），改由 `gui/` 源码 + 构建脚本产出 |
+| `tools/nura/netrec-gui` | 约 2.02 MB（R22 后 2,022,496 B） | aarch64 二进制（GUI 静态可执行文件），改由 `gui/` 源码 + 构建脚本产出 |
 | `tools/nura/netrec-gui-host` | HEAD 中不存在 | host 版重构产物，同属构建输出 |
 | `tools/github/**` | 12.9 KB | 含本机路径/密钥路径的 GitHub 推送脚本 |
 | `docs/github-ssh-setup.md` | 23 KB | 含本机 SSH 配置、公钥指纹、GitHub 账号信息与 authenticated push 细节 |
@@ -114,8 +114,8 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 ## 4. 最终规模与文件类型
 
 - 文件数：**145**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2；截至 2026-12-17 审阅修复前；R25 docs 提交不增删文件，源码同步后随新增测试 fixture 增加）
-- commit 数：**3**（审阅修复前；R20 initial + R19 增量 + 双语 README）→ **5**（R25 两个 docs 提交后，文件数仍 145）；lead 的源码同步提交后递增，以实际 `git log` 为准
-- 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 10.5 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB）
+- commit 数：**3**（审阅修复前；R20 initial + R19 增量 + 双语 README）→ **6**（R25 三个 docs 提交后，文件数仍 145）；lead 的源码同步提交后递增，以实际 `git log` 为准
+- 体积：**工作树约 7.7 MB**（`du -sh --exclude=.git`；含 `.git` 对象约 10.5 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 5.5 MB，R22 字体扩容后约 5.8 MB）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。
 
@@ -164,7 +164,7 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 
 ```sh
 # 0) commit 数、作者、文件清单（含 2026-12-17 审阅修复后请以实际为准）
-git log --oneline | wc -l          # R20 + 双语 README 后为 3；R25 docs 提交后为 5；源码同步后更多
+git log --oneline | wc -l          # R20 + 双语 README 后为 3；R25 docs 提交后为 6；源码同步后更多
 git log --format='%h %an <%ae> %s' # 作者均为 mi6-netrec <noreply@example.com>
 git ls-files | wc -l               # R20 + 双语 README 为 145；审阅修复若新增测试/fixture 会增加
 du -sh --exclude=.git .            # 工作树 ~7.7M（含 .git 约 10.5M）
