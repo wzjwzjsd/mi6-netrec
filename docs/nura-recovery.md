@@ -3,7 +3,7 @@
 > 任务 task-14 · 作者 r13-nura-image · 2026-12-13 · 证据簿：`recon/r13-notes.md`
 > 方法：**纯主机侧**（下载/解包 apk、读内核源码、装配 initramfs、拼 bootimg、静态校验）；**未操作手机**。
 > 标记：✅ 已证实（有源码/命令输出）· 🟡 待真机 · ❌ 证伪/否定
-> 快照说明：本文是 R13 镜像（19,271,680 B，含触屏 GUI）的记录；后续 R14/R18 更新了 GUI，R20 起为 firmware-free 构建（约 17.1 MiB），体积/校验值以最新构建产物为准；看门狗超时已于 R23/R25 统一为 `NETREC_TIMEOUT=240`。
+> 快照说明：本文主体是 R13 镜像（19,271,680 B，含触屏 GUI）的记录；后续 R14/R18 更新了 GUI，R20 起为 firmware-free 构建（约 17.1 MiB）。**最新构建（R30，2026-12-17）为 17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`**（见 §0、§13）；看门狗超时已于 R23/R25 统一为 `NETREC_TIMEOUT=240`，R27/R28/R30 另加 `/init` 非破坏性监督（60 s 只 reassociate / 180 s 回 Android）与坏 profile `.bad` + BCB 重启恢复。
 
 ---
 
@@ -17,10 +17,11 @@
 | **形态** | Android bootimg v0（recovery 布局）：kernel = pmOS 6.0 `vmlinuz`(5,839,042 B) + sagit DTB(74,714 B, append-dtb)；ramdisk = 自建最小 initramfs（gzip cpio，24,320,512 B → 12,792,395 B，855 条目） |
 | **启动后提供** | Wi-Fi（wpa_supplicant + ath10k_snoc，开放 SSID `MyRouter-2.4G`/`5G`）→ 静态 IP `192.168.2.240/24` → dropbear sshd（root，端口 22 与 2222，免密公钥 `~/.ssh/id_ed25519`）→ 日志落 `/cache/nura-netrec.log` + `/cache/nura-dmesg.log` |
 | **modem 固件结论** | ✅ **内核 6.0 的 `q6v5_mss` 原生支持 split 固件**：运行时把 stock modem 分区里的 `modem.mdt`(8,412 B) 软链为 `modem.mbn`，内核会自动请求 `modem.b02..b28` 段文件。**56.4 MB 单文件 `modem.mbn` 不需要进镜像**（既不用 pil-squasher，也不用 unbind/rebind） |
-| **安全网** | 240 s 内没有 wlan0+IP+sshd（`NETREC_TIMEOUT=240`）→ 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android） |
-| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 49/49 ✅、重建 **md5 可复现** ✅ |
+| **安全网** | 240 s 内没有真实在线（`NETREC_TIMEOUT=240`）→ 清 misc 分区（sda9）前 4 KiB 的 Android BCB → `sync` → `reboot -f` 自动回 Android；联网成功后也主动清 BCB（普通 reboot 即回 Android）。R27/R28/R30：`/init` 另在 60 s 做非破坏重试（活 supplicant 只 `reassociate`；R30 不再 enable/select/terminate/kill/restart）、180 s 清 BCB 回 Android；在线判定为 wlan0 associated + 可用 IPv4 + sshd（或 `ONLINE` 标记）；坏 saved profile 先 `.bad` 隔离再写 BCB + 重启，下次开机默认配置只关联一次 |
+| **静态校验** | 重解析 bootimg ✅、kernel/dt b round-trip ✅、ramdisk gzip+cpio 重解 ✅、ELF 依赖 0 缺失 ✅、镜像 < 分区且余量 > 2 MiB ✅、主机单测 49/49 ✅、重建 **md5 可复现** ✅；R27/R28/R30 后 host 套件：`test-wifi` **33/33**、`test-runtime` **23/23**、`test-ssh` 17、`test-build-script` 6/6、build `--selftest` 12/12、`verify-recovery` nura host-only `PASS=14 WARN=0 FAIL=0 SKIP=1` |
 | **构建** | `mi6-netrec/tools/build-nura-recovery.sh`（输入 r12-src 缓存；热缓存 ~25 s，冷启动 ~2 min 需网络装 Alpine 包） |
 | **真机首测** | 见 §5 检查单（刷入命令由 lead 用现有 `tools/flash-recovery.sh`） |
+| **最新构建（R30）** | **17,960,960 B（17.13 MiB）**，md5 **`8d84dabb7c0789837a1e0135907b5e08`**，sha256 `6d096bddd0271216fc96e1ca69120f61be2f59c517850a384b4f5f2b78018c68`；2026-12-17 由源仓库 `cc56846` 构建并已真机刷入（recovery）。内嵌 R28/R30 GUI 二进制（**2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`**，含 `reboot=1`/`state=connecting` 处理；R22 历史二进制 2,022,496 B / md5 `30fe73d514b33bca7ccd7c75f18b34a6`）。公开仓库不发布镜像（详见 §13） |
 
 ---
 
@@ -144,12 +145,19 @@ sagit DTS（`msm8998-xiaomi-sagit.dts` L510-517，DTB `strings` 亦可见）：
 | 3 | modprobe `qcom_q6v5_mss`（仅注册 rproc，不自动启动）/`qrtr`/`qrtr-smd`/`rmtfs_mem`；后台加载 `msm`（DRM 显示）+ `i2c-qup`/`rmi_i2c`（触摸）；起 `tqftpserv` → `rmtfs -s -P -r` → `pd-mapper` → `diag-router` | daemon 失败仅记录 |
 | 4 | `echo start > /sys/class/remoteproc/*/state`，轮询 40 s 到 `running` | 失败→换 stock mba/wlanmdsp 再试 40 s；仍失败进入降级（但继续） |
 | 5 | `modprobe ath10k_snoc`，等 `wlan0` 40 s | 失败记录 ath10k/qmi dmesg |
-| 6 | `wpa_supplicant -B -Dnl80211` 连开放 SSID（2.4G 优先/5G），轮询关联 45 s（再 reassociate 一次），配 `192.168.2.240/24` + 默认路由 + DNS `192.168.2.1` | 失败记录后由看门狗兜底 |
+| 6 | **R28/R30**：启动时只关联一次。优先 `/cache/nura-wifi.conf`（GUI 保存的 profile，关联 ≤20 s、10 s 时 reassociate 一次）；home SSID（`NETREC_STATIC_SSIDS`）直接配等静态 `192.168.2.240/24` + 默认路由 + DNS；其它 AP 先 DHCP、失败回退静态；坏 profile 隔离为 `.bad`，写 `boot-recovery` BCB + `reboot -f`，下次开机无 saved profile 时按内置开放 SSID（2.4G 优先/5G）只关联一次。**绝不 kill/terminate/restart 活着的 supplicant** | 失败记录后由监督（60 s 只 reassociate / 180 s 回退）与看门狗（240 s）兜底；BCB/reboot 失败时不碰 supplicant 继续 180 s fallback |
 | 7 | `dropbear -R -B -p 22 -p 2222`，10 s 内确认监听 | 失败记录 |
-| OK | 置 `/run/netrec.online`；**清 misc BCB**（普通 reboot 回 Android）；`dmesg` 落盘；进入 30 s 监督循环（刷新日志/dmesg、dropbear 掉了重启） | — |
-| watchdog | 240 s 内无 online → 清 `misc`（sda9）前 4 KiB BCB → `sync` → `reboot -f` | 这是无 USB 情况下的自动回 Android 安全网 |
+| OK | 置 `/run/netrec.online`；**清 misc BCB**（普通 reboot 回 Android）；`dmesg` 落盘；进入 30 s 监督循环（刷新日志/dmesg、dropbear 掉了重启；**R27/R28/R30**：真实在线判定、未关联残留 IPv4 flush、60 s 非破坏重试默认配置（活 supplicant 只 reassociate）、180 s 清 BCB 回 Android） | — |
+| watchdog | 240 s 内无 online → 清 `misc`（sda9）前 4 KiB BCB → `sync` → `reboot -f` | 无 USB 情况下的自动回 Android 安全网；R27 起 online = `ONLINE` 标记 **或** wlan0 associated + 可用 IPv4 + sshd；R30 解析 `/run/netrec.devs` 不再 source |
 
 设备侧排障：tty1（console=tty1，DRM fbdev）显示日志；`netrec-ctl status|log [N]|dmesg [N]|retry-net|retry-wifi|reboot-android|reboot-recovery|bcb|fw|iface`。
+
+> **R27/R28/R30 监督细节见 §13**：`netrec_supervision_tick()` 每 30 s 执行，离线计时用
+> 墙钟 elapsed；在线为 `wlan0 associated + 可用 IPv4 + sshd`（`ONLINE` 标记仍可作为 online
+> 信号解除 watchdog）。60 s 重试是非破坏性的（活着的 supplicant 只 `reassociate`；R30 已
+> 移除 enable/select/terminate/kill/restart；仅当 supplicant 不存在时按默认配置启动一次）；
+> 180 s 清 misc BCB 后 `reboot -f` 回 Android。坏 saved profile 隔离 `.bad` 后写 BCB + 重启，
+> 下次开机按默认配置只关联一次。
 
 > **没有 adbd**：主线内核 recovery 里没有 aarch64 adbd，故用 dropbear（22/2222）作为文件/命令通道；`scp` 即可传文件。
 
@@ -157,26 +165,29 @@ sagit DTS（`msm8998-xiaomi-sagit.dts` L510-517，DTB `strings` 亦可见）：
 
 ## 5. 真机首测 checklist（给 lead）
 
-### 5.1 刷入（boot 不动）—— ⚠️ 现有 `flash-recovery.sh` 需先绕过一处 stock 校验
+### 5.1 刷入（boot 不动）—— R27 起 `verify-recovery.sh` 已支持 nura profile
 
-**已知不兼容**：`tools/flash-recovery.sh` 会调用 `tools/verify-recovery.sh` 做刷前结构校验，而后者**硬编码 stock 4.4.78 的期望**：
-`kernel_size == 16,682,232`、内核版本串 `4.4.78-perf-g075c3f9`。本镜像是主线 `6.0.0`（kernel 区 5,913,756 B），
-因此该校验必然输出 2 项 FAIL（其余 11 项 PASS：magic/page_size/大小/余量/ramdisk/gzip 等全部通过），
-而 `flash-recovery.sh` 遇 FAIL 会**禁止刷写**。两个可行办法（由 lead 选，均在我的写作用域之外，故选 A 只需 lead 改/绕一处）：
+> **R27 更新（2026-12-17）**：`tools/verify-recovery.sh` 新增 `VERIFY_PROFILE=nura`：
+> 镜像按主线 6.0 校验（`kernel_size=5,913,756`、内核串 `6.0.0`、append-dtb 等）；
+> 写前状态/前 64B 头与 stock 备份不同时仅 WARN、不算 FAIL，并与待刷镜像头比较。
+> `tools/flash-recovery.sh` 对 `*nura*` 镜像自动使用 `nura` profile 调 host-only 校验。
+> 2026-12-17 host-only 结果：**PASS=14 WARN=0 FAIL=0 SKIP=1**（`--skip-device`；需要
+> 原始备份存在，缺备份时 `backup-exists` FAIL）。因此 **A 的“chmod -x 绕过”不再需要**，
+> 直接用 `flash-recovery.sh --execute --yes` 即可（仍默认 dry-run、写前 staging 备份、写后回读）。
+> 下面的 A/B 保留为 R13 首次刷入时的历史记录。
 
-**A. 绕过 verify-recovery.sh，继续用 flash-recovery.sh**（保留其备份/写入/回读/自动回滚全套能力）：
+**A. 历史记录：绕过 verify-recovery.sh**（R27 之前的变通，现已被 `VERIFY_PROFILE=nura` 取代）：
 ```bash
 cd $HOME/mi6-netrec
-# A1) 先 dry-run 跑通（会打印计划；仍会被 verify 判 FAIL，属预期）
+# A1) 先 dry-run 跑通
 ./tools/flash-recovery.sh --image artifacts/nura/netrec-nura.img
-# A2) 绕过：临时把 verify-recovery.sh 置为不可执行 → flash 脚本退化为内联基础检查（magic/大小已有）
+# A2) 旧变通（R27 前）：临时把 verify-recovery.sh 置为不可执行
 chmod -x tools/verify-recovery.sh
 ./tools/flash-recovery.sh --image artifacts/nura/netrec-nura.img --execute --yes --auto-rollback
-chmod +x tools/verify-recovery.sh   # 刷完恢复
+chmod +x tools/verify-recovery.sh
 ```
-（更干净的做法是 lead 给 `flash-recovery.sh` 加一个 `--skip-structure-verify` 开关；一行 `if` 的事，不在我的写作用域内。）
 
-**B. 手动 dd 流水线**（最直接，只写 recovery）：
+**B. 手动 dd 流水线**（最直接，只写 recovery；历史记录，校验值以实际产出为准）：
 ```bash
 cd $HOME/mi6-netrec
 adb -s 192.168.2.100:5555 push artifacts/nura/netrec-nura.img /data/local/tmp/netrec-nura.img
@@ -203,7 +214,8 @@ adb -s 192.168.2.100:5555 shell
 | 20–60 s | modem：`qcom_q6v5_mss` load → `remoteproc running`；hack：`ath10k` fake MSA | `grep -iE 'q6v5|mss|PAS|auth' nura-dmesg.log` |
 | 40–90 s | `wlan0` 出现 → wpa_supplicant 关联 `MyRouter-2.4G/5G` | `grep -iE 'ath10k|wlfw|board|qmi' nura-dmesg.log` |
 | 60–110 s | 静态 IP `192.168.2.240` + dropbear 监听 22/2222 → online 标志 + 清 BCB | log 里 `wifi: FAILED` / `sshd: dropbear did not listen` |
-| >240 s | **若仍未 online：看门狗自动清 misc BCB → reboot -f → 自动回 Android** | 回 Android 后读 `/cache/nura-*.log`（这就是远程调试闭环） |
+| >180 s | **R27/R28/R30 监督**：仍不在线 → 清 misc BCB → `sync` → `reboot -f` 回 Android（旧镜像 `7a468df2…` 与新镜像均实测生效；新镜像约 237 s） | 回 Android 后读 `/cache/nura-*.log`（这就是远程调试闭环） |
+| >240 s | **watchdog**：若监督未触发，boot watchdog 到点同样清 misc BCB → `reboot -f` 回 Android | 同上 |
 
 ### 5.3 成功验证（主机侧）
 
@@ -216,7 +228,7 @@ ssh -i ~/.ssh/id_ed25519 -p 22 root@192.168.2.240 'netrec-ctl status'
 
 ### 5.4 失败回滚（boot 从未改动，Android 始终可启动）
 
-1. **自动**：240 s 看门狗 → 清 misc BCB → `reboot -f` → Android；随后（Android 无线 adb/root）取日志：
+1. **自动**：R27/R28/R30 起由 `/init` 监督在 180 s 清 misc BCB → `reboot -f` → Android；240 s boot watchdog 仍为兜底。随后（Android 无线 adb/root）取日志：
    `/data/local/tmp/exploit1 0 "cat /cache/nura-netrec.log"`、`... "cat /cache/nura-dmesg.log"`。
 2. **手动**：长按电源 10 s 强制重启；若 bootloader 仍进 recovery（BCB 未清成功），在 Android root shell 里：
    ```sh
@@ -245,7 +257,9 @@ ssh -i ~/.ssh/id_ed25519 -p 22 root@192.168.2.240 'netrec-ctl status'
 | `/cache` ext4 挂载 rw | 🟡 低 | 内核 `CONFIG_EXT4_FS=y`（**内建**，已核对 config）；挂不上则日志只到 tty1/tmpfs（看门狗仍工作） |
 | 平台差异导致 msm DRM/tty1 不亮 | 🟡 中低 | 不影响网络/recovery；日志以 `/cache` 为准；后续再做 GUI |
 | Wi-Fi 大流量稳定性（5GHz 崩溃） | 🟡 中 | R12 issue #44；首测先小文件，后续加固 |
+| **运行中切换 Wi-Fi 导致 WCN3990/ath10k 固件崩溃** | 🔴 高（已真机确认） | kill/重启 supplicant、动态 `add_network/select_network`、`ip link set wlan0 down` 均会 `firmware crashed!` + WMI `-108`，网络不可恢复。**R28 起换网必须保存 profile + 重启 recovery**；`/init` 重试非破坏（不 kill 活 supplicant）；运行中禁止手动 down 接口/杀 supplicant |
 | 看门狗误杀（modem 慢于 240 s） | 🟡 低 | 超时可改 `/etc/netrec/netrec.conf` 的 `NETREC_TIMEOUT` 后重建；首测日志会显示卡在哪个 stage |
+| 坏 saved profile（`.bad` + BCB + 重启） | ✅ | 启动时 saved profile 关联失败 → `.bad` 隔离 → 写 `boot-recovery` BCB + `reboot -f`（不 terminate/restart supplicant）→ 下次开机按默认开放 SSID 只关联一次；新镜像真机验证成功（无固件崩溃） |
 | 未验证：pstore/ramoops 跨系统读取 | — | 不依赖；全部以 `/cache` 日志为准 |
 
 ---
@@ -270,7 +284,7 @@ cd $HOME/mi6-netrec
 - 常用选项：`--pubkey FILE`（可选，替换 authorized_keys）、`--modem-img FILE`（额外跑 stock 固件 split audit 并写报告）、`--rebuild-rootfs`（丢弃缓存重装 Alpine）、`--no-reproducible`、`--selftest`（只跑构建脚本 host 自检，不构建，12 项）；`--work`/`--cache` 默认 `<src>/r13/{build,cache}`（解析 `--src` 后派生）；`NETREC_GUI_BIN=FILE` 可指定 GUI 二进制（默认 `tools/nura/netrec-gui`）。
 - 输出：
   ```
-  artifacts/nura/netrec-nura.img            # 交付镜像（19,271,680 B，含触屏 GUI）
+  artifacts/nura/netrec-nura.img            # 交付镜像（R13 快照 19,271,680 B；最新 R30 构建 17,960,960 B，见 §0/§13）
   artifacts/nura/netrec-nura.img.md5/.sha256
   artifacts/nura/netrec-nura.info.txt       # bootimg 重解析
   artifacts/nura/netrec-nura.build.json     # 构建报告（含校验和/体积/策略）
@@ -278,8 +292,8 @@ cd $HOME/mi6-netrec
   artifacts/nura/netrec-nura.contents.txt   # ramdisk 文件清单
   artifacts/nura/netrec-nura.ramdisk.cpio.gz
   ```
-- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 对当前 firmware-free 镜像 **49/49**（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容；stale 断言已在 2026-12-17 修复：misc 路径按 `NETREC_DEV_DIR` 断言、固件相关改为断言 mba/wlanmdsp/modemuw/ipa_fws 不在镜像内、authorized_keys 允许空文件）。R23 新增：`tools/nura/tests/test-runtime.sh` 15/15、`tools/nura/tests/test-build-script.sh` 6/6、`tools/build-nura-recovery.sh --selftest` 12/12；`test-wifi.sh` 22/22、`test-ssh.sh` 17 用例。
-- 源码文件：`tools/build-nura-recovery.sh`、`tools/nura/{init,netrec-*.sh,netrec-ctl,etc/*,check-rootfs.py,fw-mdt-audit.py,selftest-host.sh}`、`tools/nura/tests/{test-wifi,test-ssh,test-runtime,test-build-script}.sh`。
+- 本地单测（不碰手机）：`./tools/nura/selftest-host.sh` → 对当前 firmware-free 镜像 **49/49**（脚本语法用镜像内 busybox 校验、分区发现用合成 sysfs、BCB 读写、镜像重解析/符号链/内容；stale 断言已在 2026-12-17 修复：misc 路径按 `NETREC_DEV_DIR` 断言、固件相关改为断言 mba/wlanmdsp/modemuw/ipa_fws 不在镜像内、authorized_keys 允许空文件）。R27/R28/R30 后 host 计数：`tools/nura/tests/test-runtime.sh` **23/23**、`test-wifi.sh` **33/33**、`test-ssh.sh` 17 用例（缺依赖时 16 PASS + 1 SKIP）、`test-build-script.sh` 6/6、`tools/build-nura-recovery.sh --selftest` 12/12、`tools/remote/selftest.sh` 72/72；GUI：launcher 37/37、probe 30 PASS、shell-probe 226 项全 PASS；`VERIFY_PROFILE=nura tools/verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1**。
+- 源码文件：`tools/build-nura-recovery.sh`、`tools/nura/{init,netrec-*.sh,netrec-ctl,etc/*,check-rootfs.py,fw-mdt-audit.py,selftest-host.sh}`、`tools/nura/tests/{test-wifi,test-ssh,test-runtime,test-build-script}.sh` 及 `tools/nura/tests/fixtures/**`（fixtures 不随镜像发布）。
 
 ---
 
@@ -315,8 +329,8 @@ R14 的触屏 GUI 已合入本镜像：
 
 | 路径 | 内容 |
 |---|---|
-| `/usr/bin/netrec-gui` | aarch64 静态 ELF（R14 初版 1,255,952 B；R18 加入 Wi-Fi 扫描/连接页后约 2.0 MB；R22 重建后 2,022,496 B（md5 `30fe73d514b33bca7ccd7c75f18b34a6`），以 `tools/nura/netrec-gui` 为准；musl，LVGL fbdev 后端） |
-| `/usr/share/netrec/netrec-gui.sh` | 启动器：解绑 fbcon、等 `/dev/fb0`（≤15s）、自动探测 rmi4 触摸（≤10s），再 exec GUI |
+| `/usr/bin/netrec-gui` | aarch64 静态 ELF（R14 初版 1,255,952 B；R18 加入 Wi-Fi 扫描/连接页后约 2.0 MB；R22 重建 2,022,496 B / md5 `30fe73d514b33bca7ccd7c75f18b34a6`；**R28/R30 源码重建 2,022,560 B / md5 `af1c4591b7f5141ee3d2b894c7c58f19`**），以 `tools/nura/netrec-gui` 为准（公开仓库不跟踪二进制）；musl，LVGL fbdev 后端。最新 R30 镜像已内嵌 R28/R30 二进制并在真机运行，见 §13 |
+| `/usr/share/netrec/netrec-gui.sh` | 启动器：解绑 fbcon、等 `/dev/fb0`（≤15s）、自动探测 rmi4 触摸（≤10s），再 exec GUI。R28：`NETREC_TOUCH=/dev/input/...` 在 `NETREC_DEV_ROOT` 沙箱下解析到 `$DEV_ROOT/input/...`（不误查宿主机 `/dev/input`）；`gui/scripts/netrec-gui.sh` 与 `tools/nura/netrec-gui.sh` 保持逐字节一致 |
 | `/usr/share/netrec/netrec-ctl.sh` | GUI ↔ recovery 的唯一桥（status/images/flash/rollback/reboot 的 key=value 协议） |
 | `/etc/netrec/netrec.conf` | 已加 GUI 段：`FLASH_DRYRUN=1`、`ROLLBACK_EXECUTE=0`、镜像目录 `/images /cache/images`、目标分区 `/dev/sda15`、日志 `/cache/nura-netrec.log` |
 
@@ -392,3 +406,125 @@ R14 的触屏 GUI 已合入本镜像：
   - Wi-Fi 已连接 192.168.2.240、SSH 运行中；`/run/netrec.devs` 三个设备路径正确（`/dev/sda16`、`/dev/sda9`、`/dev/sde41`，看门狗可正确清 BCB）；
   - ssh 远程截图见 `artifacts/fb-*.png`、GUI 全屏图 `artifacts/gui-screenshots-v2/`。
 - 使用：手机在 recovery 时 `ssh -i ~/.ssh/id_ed25519 root@192.168.2.240`；回 Android 用 `reboot -f`（BCB 已清，普通重启也可）。
+
+---
+
+## 13. R27/R28/R30（2026-12-17）：真实在线判定、非破坏监督与重启式 Wi-Fi 连接
+
+> 本节记录 R27（源仓库 `30de8bf`）、R28（源仓库 `74ee457`）与 R30（源仓库 `d587983` +
+> `cc56846`）对 recovery 运行时/Wi-Fi 行为的更新；协议、错误码与测试矩阵的完整版本见
+> [docs/wifi-gui.md](wifi-gui.md) §10。
+
+### 13.1 真机证据（2026-12-17）
+
+1. **运行中切换 Wi-Fi 会崩 WCN3990/ath10k 固件**：在 recovery 里 kill/重启
+   `wpa_supplicant`、动态 `wpa_cli add_network/set_network/select_network`，或
+   `ip link set wlan0 down` 后，dmesg 出现 `ath10k_snoc: firmware crashed!` + 大量 WMI
+   `-108`，网络不可恢复；开机首次按配置关联（默认 2.4G 或 saved profile）正常。
+2. **旧在线判定会被残留 IP 骗过**：旧实现只看 wlan0 是否有 IPv4；supplicant 死后旧静态
+   `192.168.2.240` 仍在，`/init` 监督误判在线、不重试也不回退（旧镜像 `7a468df2…` 上出现）。
+3. **180 s 回 Android 已实测有效**：旧镜像（含 R27 监督逻辑，`7a468df2…`）上两次断网
+   180 s 清 misc BCB → `reboot -f` 回 Android 成功；boot watchdog 240 s 仍为兜底。
+4. **新镜像全路径验证通过**（源 `cc56846`，17,960,960 B，md5
+   `8d84dabb7c0789837a1e0135907b5e08`，内嵌 GUI `af1c4591…`）：
+   - T1 同 SSID 2.4G 立即成功（无重启）；
+   - 2.4G→5G 与 5G→2.4G：保存 profile + BCB + reboot 均成功（静态 `.240`、ONLINE、无固件
+     崩溃）；
+   - `wifi-disconnect` → 删档 + 重启默认 2.4G；
+   - 坏 saved profile → `.bad` 隔离 + BCB + 重启 → 下次启动默认配置一次关联成功（无固件
+     崩溃）；
+   - 60 s 监督在 supplicant 缺失时只 start once/reassociate（日志无 select/enable）；
+   - 180 s 回退（实测约 237 s）清 BCB + `reboot -f` 回 Android；
+   - 仅人为 `killall` 测试时出现固件崩溃（预期，用于验证 fallback）。
+
+### 13.2 行为变化
+
+- **在线判定（R27）**：`netrec_online_now = wlan0 associated（iw link "Connected to"）+
+  可用 IPv4（非 169.254）+ sshd 监听`；`netrec_is_online = ONLINE 标记 || online_now`。
+  boot 确认、`/init` 监督、watchdog 全部改用真实在线；仅 IP 或仅 sshd 不再算在线。
+- **`/init` 监督（R27/R28/R30）**：每 30 s tick，离线计时用墙钟 `date +%s` elapsed：
+  - 未关联但残留 IPv4 → 记日志并 flush；
+  - ≥60 s 且未重试 → **非破坏性**重试默认配置：活着的 supplicant **只** `reassociate`
+    （R30 移除 `enable_network`/`select_network`，也不 terminate/kill/restart）；只有
+    supplicant 不存在时才按默认配置启动一次；
+  - ≥180 s → 清 misc BCB（R30 经 sed/白名单 + 4 MiB 校验）→ `sync` → `reboot -f` 回
+    Android（返回则重试一次；新镜像实测约 237 s）；
+  - 恢复在线时记 `online restored after Ns`。
+- **`wifi-connect`（R28/R30）**：
+  - 目标 SSID == 当前关联 SSID → 立即 `ok|ssid=...|ip=...`，写 ONLINE / `state=connected`；
+    不扫描、不碰 supplicant、不重启。home SSID 仅重新应用静态地址；其它 AP 仅在缺 IP 时
+    补 DHCP→静态。
+  - 不同 SSID → 校验输入（R30 拒绝 CR/LF/控制字符：`bad-ssid`/`bad-psk`）→ 先把 profile
+    写到 `.staged.$$`（0600，合法 wpa_supplicant 配置：OPEN=`key_mgmt NONE`；WPA2=`psk=`+
+    `key_mgmt WPA-PSK`；WPA3=`key_mgmt SAE`+`ieee80211w=2`；WPA2/WPA3=`WPA-PSK SAE`+
+    `ieee80211w=1`；WEP=`wep_key0`；转义正确）→ 写 misc 首 4 KiB `boot-recovery` → 成功后
+    `mv` 覆盖 `/cache/nura-wifi.conf` → `state=connecting`（`message=正在重启恢复环境以连接…`）
+    → `sync` → `reboot -f`；ctl 返回 `wifi-connect|ok|reboot=1`。BCB 失败保留旧 profile
+    （`misc-write-failed`）；`reboot -f` 失败返回 `error=reboot-failed` + `state=failed`。
+  - 失败码：`ssid-required` / `bad-ssid` / `bad-psk` / `bad-security` / `no-wlan0` /
+    `psk-required` / `profile-write-failed` / `misc-write-failed` / `reboot-failed`（失败不重启）。
+- **`wifi-disconnect`（R28/R30）**：先写/校验 misc `boot-recovery` BCB（失败返回
+  `misc-write-failed`，profile/IP 保留），成功后删 `/cache/nura-wifi.conf`（及 `.bad`）+
+  flush IPv4/默认路由 + `reboot -f` → `wifi-disconnect|ok|reboot=1`；`reboot -f` 失败返回
+  `error=reboot-failed` + `state=failed`；重启后回默认开放 SSID 配置。
+- **启动联网（R28/R30）**：`netrec-net.sh` 在启动时只关联一次：
+  - saved profile（`/cache/nura-wifi.conf` 含 `network=`）优先；关联 ≤20 s（10 s 时
+    reassociate 一次）；
+  - saved SSID ∈ `NETREC_STATIC_SSIDS` → 静态 `192.168.2.240/24`；其它 AP → DHCP→静态回退；
+  - saved profile 失败 → 改名 `.bad` → 写 `boot-recovery` BCB + `reboot -f`（不
+    terminate/restart 活 supplicant）→ 下次开机无 saved profile，按默认配置只关联一次；
+    BCB/reboot 失败则不碰 supplicant，返回失败继续 180 s fallback；
+  - `wifi default` / `WIFI_FORCE_DEFAULT=1` 跳过 saved profile（60 s 重试使用）；
+  - 两者都失败 → 无 ONLINE → 监督 60 s / 180 s（watchdog 240 s 兜底）。
+- **安全解析（R30）**：`netrec_misc_dev()` 不再 `source /run/netrec.devs`，改 sed/白名单
+  解析 + 路径白名单 + 4 MiB（8192 扇区）校验（所有候选含 fallback）；`netrec-watchdog.sh`
+  与 `netrec-net.sh` 移除 source；fallback 作为最后手段仅做 4 MiB 校验（不做全局唯一性）。
+- **GUI（R28；R30 未改）**：`backend_shell.c` 解析 `wifi-connect|ok|reboot=1` 后保持
+  `NETREC_WIFI_CONNECTING` 与 connecting 遮罩、不启动 status 轮询；recovery 重启后新 GUI
+  读取实际状态显示新 SSID/IP。`wifi-disconnect|ok|reboot=1` 也按重启处理。
+- **launcher（R28）**：`netrec-gui.sh` 把 `NETREC_TOUCH=/dev/input/...` 的节点存在性检查
+  解析到 `$NETREC_DEV_ROOT/input/...`，沙箱测试不再误查宿主机 `/dev/input`；两份 launcher
+  （`gui/scripts/` 与 `tools/nura/`）保持逐字节一致。
+- **构建报告 / 校验（R27）**：`tools/build-nura-recovery.sh` 的 `runtime.online` 改为
+  `ONLINE marker (...) or (wlan0 associated + usable IPv4 + sshd listening)`；
+  `tools/verify-recovery.sh` 新增 `VERIFY_PROFILE=nura`：写前状态/前 64B 头不同于 stock
+  备份时仅 WARN（不算 FAIL），并与待刷镜像头比较；`flash-recovery.sh` 对 `*nura*` 镜像
+  自动使用该 profile。
+
+### 13.3 镜像、GUI 二进制与验证计数
+
+- **最新镜像**：源仓库 `cc56846` 于 2026-12-17 构建，**17,960,960 B**，md5
+  **`8d84dabb7c0789837a1e0135907b5e08`**，sha256
+  `6d096bddd0271216fc96e1ca69120f61be2f59c517850a384b4f5f2b78018c68`；未提交、公开仓库
+  不发布镜像。构建报告 `dirty_files=4` 仅为未跟踪 recon 报告。
+- **镜像内嵌 R28/R30 GUI 二进制**（`backend_shell.c` 的 `reboot=1` 处理）：**2,022,560 B**，
+  md5 **`af1c4591b7f5141ee3d2b894c7c58f19`**，真机运行中已核对（R22 历史二进制 2,022,496 B /
+  md5 `30fe73d514b33bca7ccd7c75f18b34a6`）。
+- **host 验证（公开仓库实跑）**：`test-wifi` **33/33**、`test-runtime` **23/23**、
+  `test-ssh` **17/17**（缺依赖时 16 PASS + 1 SKIP）、`test-build-script` **6/6**、
+  build `--selftest` **12/12**、`selftest-host` **49/49**、`remote/selftest` **72/72**、
+  `test-ssh-parallel` **13/13**、flash dd parse **9/9**；GUI launcher **37/37**、
+  `probe` **30 PASS / 0 FAIL**、`shell-probe` **226 项全 PASS**；`VERIFY_PROFILE=nura
+  verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1**
+  （需原始备份存在；缺备份时 `backup-exists` FAIL）。
+- **剩余限制**：P2-1 GUI `reboot=1` 设备端短暂状态/无 host C 单测（R30 未改 GUI 源码/
+  二进制）；P2-7 行协议 `|` 转义需 GUI 侧对称解析；`netrec_misc_dev` 末尾 fallback 仅
+  4 MiB 校验（唯一性语义见 wifi-gui §4.5/§8.14）；WPA3 未经真机 AP 验证（experimental）；
+  host fixtures 只验证命令序列，不等同真机固件验证。
+
+### 13.4 恢复 / 回退指引
+
+- **换网失败/回默认**：删 `/cache/nura-wifi.conf`（及 `.bad`）后重启，或
+  `netrec-ctl.sh wifi-disconnect`（会写 BCB + 删 profile + 重启）；下次启动回
+  `/etc/netrec/wpa_supplicant.conf` 的开放 SSID（2.4G 优先）。
+- **saved profile 坏了**：启动流程自动隔离为 `.bad` 并写 `boot-recovery` BCB + 重启，下次
+  开机按默认配置只关联一次；若 BCB/重启失败则继续 60 s 重试 / 180 s 回 Android。日志看
+  `/cache/nura-netrec.log`（`wifi: saved profile FAILED`、`quarantined bad saved profile`、
+  `boot-recovery BCB + reboot`）与 `/cache/nura-wifi.log`。
+- **recovery 失联**：180 s 监督或 240 s watchdog 清 misc BCB → `reboot -f` 回 Android；
+  也可长按电源 10 s。回到 Android 后从 `/cache/nura-*.log` 取日志。
+- **刷回原 recovery**：`$HOME/mi6-backup/partitions/recovery.img`（stock 备份
+  md5 `<stock-recovery-md5>`）经 `flash-recovery.sh`/手动 dd 回写；boot 分区始终不动。
+- **不要在运行中** `killall wpa_supplicant`、`wpa_cli select_network`/`enable_network` 或
+  `ip link set wlan0 down`（会崩 WCN3990 固件）；需要负向测试 180 s 回退时优先关闭 AP 或
+  移出信号范围（仅人为 killall 测试会触发预期固件崩溃，用于验证 fallback）。

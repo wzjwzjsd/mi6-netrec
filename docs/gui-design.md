@@ -949,7 +949,57 @@ install -D -m644 gui/scripts/netrec.conf.example <initrd>/etc/netrec/netrec.conf
   `test-ctl-misc.sh` 26 + `test-ctl-flash.sh` 71 + `shell_wifi_probe` 24 +
   `shell_flash_probe` 94；`./build.sh probe` 30/30；`./build.sh test` 37/37。
   另：`./build.sh ctl-test` 只跑 ctl 脚本三项测试。
-- **产物**：`gui/bin/netrec-gui-aarch64` = 2,022,496 B，md5
+- **产物**：R22 重建 `gui/bin/netrec-gui-aarch64` = 2,022,496 B，md5
   `30fe73d514b33bca7ccd7c75f18b34a6`，`cmp` 同步到 `tools/nura/netrec-gui`；
   qemu `--version`/`--list-scenarios`(14) 通过。诊断/刷写完成/失败页回归截图存
-  `recon/r22-review-gui-shots/`（未随公开仓库发布）。
+  `recon/r22-review-gui-shots/`（未随公开仓库发布）。**R28/R30 构建为 2,022,560 B，
+  md5 `af1c4591b7f5141ee3d2b894c7c58f19`**（见文末 R28/R30 节；最新镜像 `8d84dabb…`
+  已内嵌该二进制并在真机运行）。
+
+## R28/R30 变更（2026-12-17）：重启式 Wi-Fi 连接 + launcher DEV_ROOT 修复
+
+R28 把 recovery 的 Wi-Fi 换网改为「保存 profile + 重启 recovery」后，GUI 侧只做最小兼容
+改动（协议与设备侧细节见 [docs/wifi-gui.md](wifi-gui.md) §10）。**R30 未修改 GUI C 源码、
+未重编二进制**，仅设备侧修复与测试同步：
+
+- **`backend_shell.c` 识别 `wifi-connect|ok|reboot=1`**：在 `wifi_job_finish()` 中，若
+  `wifi-connect` 返回成功且 stdout 含 `reboot=1`，保持 `st->wifi = NETREC_WIFI_CONNECTING`、
+  `st->wifi_connecting = 1`、清空 `wifi_error`，**不启动 status 轮询**（避免与 reboot 抢
+  状态）；GUI 继续显示“连接中”遮罩，直到 recovery 重启后新进程通过 `status`/`wifi-status`
+  读到实际网络。同 SSID 连接仍返回 `ok|ssid=...|ip=...`，走原有 `WIFI_UP` 路径；
+  `wifi-disconnect|ok|reboot=1` 同样按重启处理。
+- **launcher DEV_ROOT 修复**：`gui/scripts/netrec-gui.sh` 的 `_detect()` 在
+  `NETREC_TOUCH=/dev/input/eventN` 覆盖模式下，若设置 `NETREC_DEV_ROOT`（沙箱/替代
+  devtmpfs 根），节点存在性检查解析到 `$NETREC_DEV_ROOT/input/eventN`，不再误查宿主机
+  `/dev/input`；`gui/scripts/netrec-gui.sh` 与 `tools/nura/netrec-gui.sh` 保持逐字节一致
+  （`./build.sh test` 校验）。
+- **ctl 脚本**：`gui/scripts/netrec-ctl.sh` 与 `tools/nura/gui-netrec-ctl.sh` 的
+  `cmd_wifi_connect` 改为纯透传（所有决策在 `netrec-wifi.sh`），协议注释同步 R28；
+  `wifi-disconnect` 透传 `netrec-wifi.sh`（删 profile + 重启）。
+- **构建/产物**：`gui/src/backend_shell.c` 有改动，R28 重新构建
+  `gui/bin/netrec-gui-aarch64` = **2,022,560 B**，md5
+  **`af1c4591b7f5141ee3d2b894c7c58f19`**；公开仓库不跟踪该二进制。R30 构建的新镜像
+  （源 `cc56846`，17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`，sha256
+  `6d096bddd0271216fc96e1ca69120f61be2f59c517850a384b4f5f2b78018c68`）已内嵌该
+  R28/R30 二进制，并在真机上核对运行 md5 `af1c4591…`（含 `reboot=1` + `state=connecting`
+  处理）；R22 历史二进制为 2,022,496 B / md5 `30fe73d514b33bca7ccd7c75f18b34a6`。
+- **R30 设备侧行为（GUI 无需改动）**：60 s 监督对活 supplicant 只 `reassociate`（不再
+  enable/select/terminate/kill/restart）；坏 saved profile 隔离 `.bad` 后写 `boot-recovery`
+  BCB + 重启，下次开机按默认配置只关联一次（不再原地重启 supplicant）；SSID/PSK 拒绝
+  CR/LF/控制字符（`bad-ssid`/`bad-psk`）；connect 先暂存 profile、BCB 成功后才覆盖，
+  disconnect 先 BCB 成功才删档/flush；`reboot-failed` 写 `state=failed`；misc 改
+  sed/白名单 + 4 MiB 校验；WPA3→`SAE`/`ieee80211w=2`，WPA2/WPA3→`WPA-PSK SAE`/
+  `ieee80211w=1`；监督计时用墙钟 elapsed。GUI 仍按 `state=connecting` + `reboot=1` 兼容。
+- **测试**（2026-12-17 host，公开仓库临时副本 + vendor）：launcher **37/37**；
+  `./build.sh probe` **30 PASS / 0 FAIL**；`./build.sh shell-probe` **226 项全 PASS**
+  （11 fixtures + 26 + 71 + 24 + 94；全 PASS、0 failures）；`./build.sh ctl-test`
+  11/11 fixtures + 26 + 71 通过；设备侧 host 套件 `test-wifi.sh` **33/33**、
+  `test-runtime.sh` **23/23**（隔离运行）。
+- **真机**：新镜像（`8d84dabb…`）全路径真机验证通过——同 SSID 2.4G 立即成功；2.4G↔5G
+  保存 profile + BCB + 重启成功（`.240`、ONLINE、无固件崩溃）；`wifi-disconnect`、坏
+  profile `.bad` + BCB + 重启 → 默认配置一次、60s 监督只 start once/reassociate、180s
+  （实测约 237s）清 BCB 回 Android；GUI 新二进制 `af1c4591…` 在运行（详见
+  [docs/wifi-gui.md](wifi-gui.md) §10.3）。
+- **剩余限制（R30 公开记录）**：P2-1 GUI `reboot=1` 设备端短暂状态 / 无 `wifi_job_finish`
+  host C 单测（R30 未改 GUI 源码/二进制，仍用 `state=connecting` + `reboot=1`）；P2-7 行
+  协议 `|` 转义需 GUI 解析侧对称修改；WPA3 未经真机 AP 验证（experimental）。

@@ -18,6 +18,20 @@ Material 错误对话框（原因+重试）、断开/刷新/返回。设备后�
 
 R22（2026-12-17 审阅修复）统一 flash-status 协议键名（`state/percent/written/total/speed/image/dryrun/message/error`，C 端兼容旧 `flash_*`）、把 ctl 调用改为异步轮询（slow fixture 下主线程最坏 poll 由 1718 ms 降到 1 ms）、修 `FLASH_CANCEL`（新增「已中止」状态）、重启到 Recovery（MISC 设备解析）、触摸 fd 与 capture 退出码等问题；字体子集 277→286 字符（纳入 ctl 中文文案）。详见 `docs/gui-design.md` 的 R22 章节与 README §10。
 
+R28（2026-12-17 Wi-Fi 恢复加固）设备侧换网改为「保存 profile + 重启 recovery」：不同 SSID 的 `wifi-connect`
+返回 `wifi-connect|ok|reboot=1`，GUI 据此保持“连接中”遮罩且不启动 status 轮询，等 recovery 重启后由新进程
+读到实际网络；`wifi-disconnect` 也走写 BCB + 删除 profile + 重启。launcher 修复 `NETREC_TOUCH=/dev/input/...` 在
+`NETREC_DEV_ROOT` 沙箱下误查宿主机 `/dev/input` 的问题（`scripts/netrec-gui.sh` 与 `../tools/nura/netrec-gui.sh`
+保持逐字节一致）。协议与真机状态见 `../docs/wifi-gui.md` §10、`../docs/gui-design.md` 的 R28/R30 章节。
+
+R30（2026-12-17 固件安全加固）未改 GUI C 源码/二进制：设备侧 60s 监督只 `reassociate`、坏 saved profile
+`.bad` + BCB + 重启、控制字符拒绝、staged profile/BCB 先行、misc sed/白名单 + 4 MiB 校验、WPA3 SAE 等；
+最新镜像（源 `cc56846`，17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`）内嵌 R28/R30 GUI 二进制
+（2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`）并已在真机运行，GUI `reboot=1`/`state=connecting`
+路径真机验证通过。测试计数（host）：launcher 37/37、`probe` 30 PASS、`shell-probe` 226 项、
+`test-wifi.sh` 33/33、`test-runtime.sh` 23/23。遗留限制：P2-1（GUI `state=rebooting`/无 host C 单测）与
+P2-7（`|` 转义需 GUI 解析侧对称修改）；WPA3 未经真机 AP 验证（experimental）。
+
 ```
 gui/
 ├── build.sh              # host / aarch64 / shots / run / chroot 探测
@@ -76,7 +90,7 @@ cd gui
 ## 构建 aarch64 静态二进制
 
 ```sh
-./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，约 2.02 MB / 2,022,496 B；md5 30fe73d514b33bca7ccd7c75f18b34a6）
+./build.sh aarch64           # -> bin/netrec-gui-aarch64（静态 musl，约 2.02 MB；R28/R30 2,022,560 B / md5 af1c4591b7f5141ee3d2b894c7c58f19；R22 为 2,022,496 B / 30fe73d514b33bca7ccd7c75f18b34a6）
 qemu-aarch64-static bin/netrec-gui-aarch64 --version
 qemu-aarch64-static bin/netrec-gui-aarch64 --backend mock --shot /tmp/shots
 ```
@@ -139,8 +153,8 @@ log-tail [n]
 # R18（后端由 R17 实现，GUI 按协议异步调用）：
 wifi-scan        行 "wifi|<ssid>|<dbm>|<pct>|<security>|<freq>|<connected>" + done 行
 wifi-status      wifi-status|connected=0|1|ssid=...|ip=...|gw=...|signal=<pct>
-wifi-connect <ssid> <security> [psk]   后台；$RUN/wifi.state: connecting/connected/failed
-wifi-disconnect  wifi-disconnect|ok
+wifi-connect <ssid> <security> [psk]   同 SSID → ok|ssid=...|ip=...；不同 SSID → 保存 profile + 重启 → ok|reboot=1
+wifi-disconnect  wifi-disconnect|ok|reboot=1（写 BCB + 删 profile + 重启）
 ```
 
 > 已知限制：Wi-Fi 行协议用 `|` 分隔且不做转义，SSID 含 `|` 会导致字段错位（含 tab 会破坏
@@ -176,4 +190,8 @@ make -j8 TARGET=host && ./build.sh shots
 字体只包含 UI 实际用到的 **286** 个非 ASCII 字符（3 个正文字号 + 2 个标题字号；R22 起含 `scripts/netrec-ctl.sh` 的 ctl 中文文案）+ ASCII，
 外加键盘字体 `ui_font_kb_28`（ASCII + 把 Material 图标重映射到 LVGL `LV_SYMBOL_*`
 码点，保证系统键盘的退格/回车/箭头/对勾不是豆腐块）。字体 C 源约 5.8 MB；
-aarch64 静态二进制约 2.02 MB（2,022,496 B，md5 `30fe73d514b33bca7ccd7c75f18b34a6`，与 `tools/nura/netrec-gui` cmp 一致）。
+aarch64 静态二进制约 2.02 MB：**R28/R30 构建 = 2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`**
+（R22 为 2,022,496 B / md5 `30fe73d514b33bca7ccd7c75f18b34a6`；公开仓库不跟踪 `../tools/nura/netrec-gui`，
+构建镜像前需自行复制或设 `NETREC_GUI_BIN`）。最新镜像（源 `cc56846`，17,960,960 B，
+md5 `8d84dabb7c0789837a1e0135907b5e08`）已内嵌该 R28/R30 二进制并在真机运行
+（`reboot=1`/`state=connecting` 路径已验证）。
