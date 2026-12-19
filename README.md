@@ -17,8 +17,11 @@ commit `ef37f59`. **R27/R28 Wi-Fi recovery hardening and GUI fixes** from source
 `30de8bf` and `74ee457` are synced in **`8e01c2b`** (25 files: 21 modified + 4 new
 fixtures). **R30** (source `d587983` R30 fixes + `cc56846` GUI binary/docs metadata) adds
 firmware-safe supervision/profile/reboot hardening and tests in **`422291b`**, followed
-by the R29/R30 docs/README/AUDIT update in the docs commit (HEAD). Current state:
-**11 commits / 190 files** — see [§10](#10-2026-12-17-review-fixes) and
+by the R29/R30 docs/README/AUDIT update in the docs commit. **R32 GUI v3** (source
+`c38a527`: device LVGL GUI rewrite + `netrec-web` Web console + ctl/lock/init/NTP/tmpfs/
+partition fixes) is synced in **`R32_SYNC_SHA`** (42 new files + 40 modified code/scripts
++ docs), followed by this docs/README/AUDIT update and a SHA-record follow-up. Current
+state: **13 commits / 232 files** — see [§10](#10-2026-12-17-review-fixes) and
 [AUDIT.md](AUDIT.md) for exact commit/file counts.
 The export is source-only: it **does not contain** recovery image builds, device
 backups/partition tables/dumps, third-party binaries, keys, logs or local paths, and build
@@ -38,8 +41,8 @@ inputs (Nura/pmOS APKs, Alpine packages) must be supplied by the user. See
   (`persist.adb.tcp.port=5555`, combined with the CVE-2019-2215 temporary root for
   read/write partition operations), and this **network-enabled recovery**.
 - Project goal: turn recovery into a self-contained maintenance machine — join Wi-Fi,
-  start SSH and show a touch GUI on boot, then transfer files, verify, flash and roll
-  back remotely.
+  start SSH and show a touch GUI (plus a PC Web console, R32) on boot, then transfer
+  files, verify, flash and roll back remotely.
 
 > CVE-2019-2215 is used only for **on-site debugging of the author's own device**; the
 > repository contains no exploit binary or directly reusable exploit code, only process
@@ -51,14 +54,16 @@ inputs (Nura/pmOS APKs, Alpine packages) must be supplied by the user. See
 | Route | Approach | Status |
 |---|---|---|
 | **Hybrid** (archived) | stock 4.4.78 kernel + TWRP 3.7.0 ramdisk, injecting the WLAN driver/firmware/wpa_supplicant into the ramdisk | Boots into recovery and modem/PIL comes up, but the WLFW path inside recovery never worked; superseded by the Nura route (process in [docs/recovery-integration.md](docs/recovery-integration.md), [docs/diagnosis-v6.md](docs/diagnosis-v6.md)) |
-| **Nura mainline recovery** (current) | pmOS/Nura 6.0 mainline kernel + custom minimal Alpine initramfs: busybox + 269 kernel modules + wpa_supplicant/iw + dropbear + qrtr/rmtfs/tqftpserv/pd-mapper + touch GUI; modem firmware is loaded in place from the stock `modem` partition at runtime, not shipped in the image | ✅ build reproducible, structure passes static checks, **really booted on hardware with Wi-Fi/SSH/GUI** (details below and in [docs/nura-recovery.md](docs/nura-recovery.md)) |
+| **Nura mainline recovery** (current) | pmOS/Nura 6.0 mainline kernel + custom minimal Alpine initramfs: busybox + 269 kernel modules + wpa_supplicant/iw + dropbear + qrtr/rmtfs/tqftpserv/pd-mapper + touch GUI + Web console (`netrec-web`, R32); modem firmware is loaded in place from the stock `modem` partition at runtime, not shipped in the image | ✅ build reproducible, structure passes static checks, **really booted on hardware with Wi-Fi/SSH/GUI/Web** (details below and in [docs/nura-recovery.md](docs/nura-recovery.md)) |
 
 The Nura route image is about 17 MiB (firmware-free), far below the 64 MiB recovery slot.
 Once booted: modem running at 6.4 s → ath10k probe at 8.2 s → Wi-Fi association at 13 s →
 network online at 14 s (static IP + default route) → dropbear listening on 22/2222 (root
 public-key login + a random 6-digit code per boot) → touch GUI (1080×1920, fbcon
-auto-unbound) → if not online within 240 s (`NETREC_TIMEOUT=240`), the watchdog clears the
-misc BCB and returns to Android.
+auto-unbound) → Web console on port 8080 (R32; static assets from initramfs) → if not
+online within 240 s (`NETREC_TIMEOUT=240`), the watchdog clears the misc BCB and returns
+to Android. R32 installs `/images` as a 4 GiB tmpfs and starts best-effort NTP sync once
+online (the mainline kernel has no RTC).
 
 **Wi-Fi connection model (R27/R28/R30, 2026-12-17).** On-device tests showed that the
 ath10k/WCN3990 firmware **crashes when Wi-Fi is switched at runtime**: restarting
@@ -88,21 +93,76 @@ GUI binary (**2,022,560 B, md5 `af1c4591b7f5141ee3d2b894c7c58f19`**, with `reboo
 `state=connecting` handling). Neither the image nor the GUI binary is committed. See
 [docs/wifi-gui.md](docs/wifi-gui.md) §10 for the protocol, evidence and remaining limits.
 
-## 3. Current status (R20 export: R18 `bb7aa6e` + R19 `af3a85a`; review fixes and R27/R28/R30 sync 2026-12-17)
+## 2.1 GUI v3 and Web console (R32, 2026-12-19)
+
+- **Device touch GUI (LVGL 8.3, 1080×1920)**: Win10/8.1 flat Metro style, dark default / light
+  toggle, Chinese default / English toggle; home screen (SSH command, per-boot 6-digit code,
+  Web URL, status tiles, 4 task tiles, reboot-to-Android) + 4 sub-pages: *Connection &
+  transfer*, *Images & flash*, *Backup & restore*, *System & settings*. Every tappable
+  control is ≥ 88×88 px (host probe audits 575 interactive objects across 37 scenarios with
+  0 violations); no ADB entry and no fixed model name shown. Theme/language persist to
+  `/cache/netrec-ui.conf` (`ui-prefs`/`ui-prefs-set`).
+- **PC Web console (`tools/nura/netrec-web/`, port 8080)**: C11/POSIX static HTTP service
+  with same-origin pages (1440×900 layout, usable at 1024×768): login (the same per-boot
+  6-digit code as the SSH password; HttpOnly SameSite=Strict cookie, 30 min idle expiry,
+  5 failures/IP → 30 s cooldown), overview, network/Wi-Fi, images/flash, backup/restore,
+  logs/diagnostics, settings. Same-origin HTTP API; unified errors with HTTP 423 + lock
+  object when busy; `/api/status.partitions` exposes real partition sizes.
+- **Shared ctl and operation lock**: GUI, Web and CLI all drive the same
+  `tools/nura/gui-netrec-ctl.sh` (mirrored as `gui/scripts/netrec-ctl.sh`); `lock.d`/
+  `lock.info` allow only one `flash`/`backup`/`backup-stream`/`restore` at a time. The Web
+  shows a locked view while the device GUI is busy; the device top-bar status pill shows
+  who holds the lock on every page.
+- **Safety defaults**: targets are only `boot`/`recovery`/`system`; real flash/restore
+  requires `confirm=1`, and `system` additionally requires `danger_ack=1` (risk checkbox +
+  2-second long press). Writes are read back and md5-compared (`verify-failed` on mismatch);
+  `system` backups can only be saved directly to the PC (`stream-only`); boot/recovery real
+  flashes take a snapshot first; boot/recovery images must pass Android bootimg header
+  validation.
+- **Real capacities / clock**: `/cache` is only 256 MiB; `/init` mounts `/images` as a
+  4 GiB tmpfs (RAM, cleared on reboot); real boot/recovery partitions are 64 MiB and system
+  is 5 GiB (resolved dynamically via sysfs `PARTNAME` because the LUN letter changes across
+  reboots); once online, init runs best-effort NTP sync.
+- **Wi-Fi (unchanged R30 rules + Web UX)**: same SSID succeeds immediately; a different
+  SSID or disconnect saves the profile, writes the misc `boot-recovery` BCB and reboots.
+  The Web UI shows the “restarting device…” overlay **before** sending the request and
+  auto-redirects to login when the device returns; no live supplicant restart/network
+  switch.
+- **Build/init**: the recovery build also needs `tools/nura/netrec-web-aarch64` (or
+  `NETREC_WEB_BIN`), `tools/nura/netrec-web/static/` (or `NETREC_WEB_STATIC_DIR`) and
+  `tools/nura/netrec-gui` (or `NETREC_GUI_BIN`); `/init` starts and supervises the Web
+  service (`stage 9`) without blocking the R30 supervision/watchdog. Build report JSON adds
+  a `web` block.
+- **Latest R32 image artifact (built, not committed/published)**: 18,817,024 B, version
+  `r32-gui-v3`, md5 `c5a5e36a0a942758188445a78ce13dbc`, sha256
+  `fa737144d1c7a094bf7f06015105fd798c18d7865e8c17d660121e1a349210ec`; embeds GUI
+  2,891,432 B (md5 `66370ae7e3b42f32d8d0750329ad0d1e`) and `netrec-web` 1,046,112 B
+  (md5 `9f9d22bc489cf8f0ba66910984f6e415`). The public repository excludes the image,
+  aarch64 binaries, generated screenshots and `recon/`.
+- **Host test counts (R32)**: ctl-v3 433, ctl-flash 71, ctl-misc 26, wifi 33, ssh
+  16+1 skipped (17/17 with image busybox), runtime 23 (isolated session), build-script 8,
+  netrec-web 352; GUI launcher 37, probe 171 PASS / 575 targets 0 violations, shell-probe
+  293 PASS/ok, ctl-test 26+71 (GUI host build needs `fetch-vendor.sh` + SDL2); image
+  `selftest-host.sh` 53/53, `verify-recovery.sh --skip-device` PASS=14 FAIL=0 SKIP=1.
+- Details: [docs/gui-v3.md](docs/gui-v3.md), [gui/README.md](gui/README.md),
+  [tools/nura/netrec-web/README.md](tools/nura/netrec-web/README.md).
+
+## 3. Current status (R20 export: R18 `bb7aa6e` + R19 `af3a85a`; review fixes, R27/R28/R30 sync 2026-12-17, R32 GUI v3 2026-12-19)
 
 | Item | Status |
 |---|---|
 | recovery image build | ✅ `tools/build-nura-recovery.sh` reproducible (fixed mtime + `gzip -9n`; two consecutive builds give the same md5) |
-| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom; host suites: `test-wifi.sh` **33/33**, `test-runtime.sh` **23/23**, `test-ssh.sh` 17/17 (SKIP-aware), `test-build-script.sh` 6/6, `build-nura-recovery.sh --selftest` 12/12, `remote/selftest.sh` 72/72; `selftest-host.sh` passes 49/49 on the current firmware-free image (the two former stale assertions — misc `<dev>/sda9` path and in-ramdisk `mba.mbn` — were fixed in the 2026-12-17 review); `VERIFY_PROFILE=nura verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1** (requires the original backup for `backup-exists`) |
+| static self-checks | ✅ bootimg re-parse, kernel/DTB round-trip, ramdisk gzip+cpio re-unpack, 0 missing ELF dependencies, image < partition with > 2 MiB headroom; host suites: `test-ctl-v3.sh` **433**, `test-ctl-flash.sh` **71**, `test-ctl-misc.sh` **26**, `test-wifi.sh` **33/33**, `test-runtime.sh` **23/23** (isolated), `test-ssh.sh` **16 passed + 1 skipped** (17/17 with busybox) , `test-build-script.sh` **8/8**, `build-nura-recovery.sh --selftest` 12/12, `netrec-web/tests/test-web.sh` **352**, `remote/selftest.sh` 72/72; `selftest-host.sh` **53/53** on the R32 image; `VERIFY_PROFILE=nura verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1** (requires the original backup for `backup-exists`) |
 | real-device boot | ✅ Nura recovery really boots from the recovery slot; fbcon auto-unbound, touch (Synaptics S3330) works |
 | network | ✅ boot-time Wi-Fi association succeeds (built-in open SSIDs or a saved profile), static IP online, default route/DNS work; **R28/R30 connect model**: same SSID → immediate ok (no scan/supplicant change/reboot); different SSID → validate (reject control chars) + stage profile + misc `boot-recovery` + commit profile + `reboot -f`, next boot associates once (home SSIDs static `.240`, other APs DHCP→static). **New image `8d84dabb…` (source `cc56846`) verified on device**: same-SSID immediate success, 2.4G↔5G saved profile + reboot (`.240`/ONLINE, no firmware crash), `wifi-disconnect`, bad-profile `.bad` + BCB + reboot → default config once; old image `7a468df2…` and new image 180 s fallback to Android |
 | Wi-Fi supervision (R27/R28/R30) | ✅ real online check (`wlan0 associated + usable IPv4 + sshd`, or `ONLINE` marker); stale IPv4 on an unassociated interface is flushed; 60 s retry uses wall-clock elapsed and only `reassociate`s a live supplicant (or starts it once if absent; **never** enable/select/terminate/kill/restart); bad saved profile → `.bad` quarantine + BCB + reboot → next boot associates once with the default config (no in-place supplicant restart); 180 s clears BCB + `reboot -f` to Android (measured ~237 s on the new image); 240 s boot watchdog remains as fallback; host tests `test-runtime.sh` 23/23 |
 | SSH | ✅ dropbear on 22/2222, passwordless root public-key login; logs, screenshots and file transfers work remotely (verified on device) |
 | SSH 6-digit code / parallel sessions (R19) | ✅ random 6-digit login code per boot (random salt written to `/etc/shadow`, valid for this boot only), both public-key and password channels; dropbear fork-per-connection supports parallel sessions, `tools/remote/ssh-parallel.sh` runs commands on multiple targets concurrently; host unit tests `test-ssh.sh` (17 cases; dependency-gated cases report `SKIP`, not `PASS` — 17/17 with image busybox + openssl, 16 PASS + 1 SKIP without qemu), `test-ssh-parallel.sh` 13/13, dropbear password-auth E2E passes inside the qemu image |
-| GUI | ✅ Android 10 / Material Design 2 style touch GUI (diagnostics/image/flash/rollback/settings/Wi-Fi screens, host screenshots + qemu consistency checks); R22 review fixes: unified flash-status keys, non-blocking ctl polling (worst poll 1718 ms → 1 ms), flash-cancel state, reboot-to-Recovery misc resolution, touch-fd cleanup; **R28/R30**: `wifi-connect|ok|reboot=1` keeps the connecting spinner until the reboot (no status poll), the new GUI then shows the actual network; `wifi-disconnect` also reboots; launcher resolves `NETREC_TOUCH=/dev/input/...` under `NETREC_DEV_ROOT` (`gui/scripts/netrec-gui.sh` = `tools/nura/netrec-gui.sh`); host tests launcher **37/37**, `probe` **30 PASS**, `shell-probe` **226 checks**, `ctl-test` 11+26+71; R28/R30 GUI binary = 2,022,560 B, md5 `af1c4591b7f5141ee3d2b894c7c58f19`, embedded in the new image and running on device (R30 changed no GUI C source); remaining P2-1 (`state=rebooting`/no host C unit test) and P2-7 (`|` escaping needs symmetric GUI parsing) |
+| GUI | ✅ **R32 GUI v3 rewrite** (LVGL 8.3, 1080×1920 flat Metro, home + 4 sub-pages, dark/light, zh/en, ≥88×88 touch targets audited: 575 targets / 0 violations, no ADB, async ctl v3 backend, real partition sizes); host tests launcher **37/37**, `probe` **171 PASS / 0 FAIL**, `shell-probe` **293 PASS/ok**, `ctl-test` **26 + 71**; R32 GUI binary 2,891,432 B / md5 `66370ae7e3b42f32d8d0750329ad0d1e` (not committed). Earlier R18–R30 Android-10 5-tab GUI (launcher **37/37**, `probe` 30 PASS, `shell-probe` 226 checks, P2-1/P2-7) is kept as history in [docs/gui-design.md](docs/gui-design.md); R32 rewrote the UI/backend and closes the old polling/reboot UX gaps |
+| Web console (R32) | ✅ `netrec-web` on port 8080 (C11/POSIX, same-origin static pages + HTTP API, HttpOnly PIN cookie, 3-state lock/423, upload cache/ram with RAM-space check, stream backup with one-time token, logs/dmesg sanitized); host `test-web.sh` **352 passed**; real-device flows (upload, flash, backup/stream 5 GiB system, restore, logs, settings, lock, 1024 layout, Wi-Fi reboot overlay + auto re-login) verified on the R32 image |
 | rollback safety net | ✅ `/init` supervision clears the misc BCB and `reboot -f`s back to Android if not online within 180 s (R27/R28; verified on old image `7a468df2…` and on the new image, measured ~237 s), with the in-image boot watchdog at 240 s (`NETREC_TIMEOUT=240`) as fallback; online = `ONLINE` marker or wlan0 associated + usable IPv4 + sshd; `tools/flash-recovery.sh` and `tools/remote/flash-partition.sh` default to dry-run and require `--execute` plus a partition backup + read-back verification before writing; `tools/verify-recovery.sh` is read-only verification (no `--execute`) and supports `VERIFY_PROFILE=nura` (R27; host-only PASS=14 WARN=0 FAIL=0 SKIP=1) |
 | remote flashing end-to-end | 🟡 `tools/remote/**` is ready (file transfer/verification/partition discovery/read-back/auto rollback, 72 offline test cases after the R24 review fixes: `--dry-run` exclusivity, backup truncation checks, streamed dd failure propagation, dd-output fixtures, override-conflict rejection); a full real-ROM flash flow had not been executed at snapshot time |
-| GUI flash-page on-device integration | 🟡 some screens are verified with host mocks/screenshots only; on-device end-to-end is still to be done |
+| GUI v3 / Web on-device integration (R32) | ✅ final R32 image device-verified: Web end-to-end + GUI real framebuffer screens + GUI/Web lock sync + Wi-Fi 2.4G↔5G reboot switching + bad-profile quarantine + 3 GiB RAM upload + system stream backup; real writes only touched the recovery partition (boot/system verified through gates, dry-run, cancel, mutual exclusion) |
 
 > Note: the R19 6-digit code is a **temporary convenience credential** (LAN only, 1e6
 > space, no rate limit, rotates every boot); the public key remains the strong channel.
@@ -149,41 +209,50 @@ Usage (pure host, no phone involved):
 #   --no-reproducible    disable byte-for-byte reproducibility
 #   --selftest           run build-script host self-checks only (no image build)
 # environment:
-#   NETREC_GUI_BIN=FILE  use this aarch64 netrec-gui binary (default tools/nura/netrec-gui;
-#                        a clean public clone has no binary, so build it via gui/build.sh
-#                        aarch64 and copy it there, or point NETREC_GUI_BIN at it)
+#   NETREC_GUI_BIN=FILE          use this aarch64 netrec-gui binary (default tools/nura/netrec-gui;
+#                                a clean public clone has no binary, so build it via gui/build.sh
+#                                aarch64 and copy it there, or point NETREC_GUI_BIN at it)
+#   NETREC_WEB_BIN=FILE          aarch64 netrec-web binary (default tools/nura/netrec-web-aarch64;
+#                                build via make -C tools/nura/netrec-web TARGET=aarch64)
+#   NETREC_WEB_STATIC_DIR=DIR    static frontend dir (default tools/nura/netrec-web/static)
 ```
 
 The build outputs `artifacts/nura/netrec-nura.img` plus `.md5/.sha256/.info.txt/.build.json/...`;
 none of these artifacts are committed (already excluded by `.gitignore`).
 
-### 4.2 Touch GUI (host / aarch64 cross build)
+### 4.2 Touch GUI (host / aarch64 cross build) and Web console
 
 ```sh
 cd gui
 ./tools/fetch-vendor.sh      # first run: fetch LVGL 8.3.11, lv_font_conv, Noto CJK fonts,
                              # Material Icons, Alpine aarch64 sysroot, lld (not in git)
 ./build.sh host              # -> bin/netrec-gui-host (gcc + SDL2)
-./build.sh shots             # 14 screen screenshots (optional, needs ffmpeg for the contact sheet)
+./build.sh shots             # 37 R32 scenarios + 2 contact sheets (optional; not committed)
 ./build.sh aarch64           # -> bin/netrec-gui-aarch64 (clang + static musl)
 ./build.sh test              # launcher touch-detection test (37 cases)
-./build.sh probe             # UI click-path smoke test (30 PASS)
-./build.sh shell-probe       # backend_shell Wi-Fi/flash protocol + non-blocking tests (226 checks)
-./build.sh ctl-test          # R22: flash/ctl fixtures + two ctl host tests only
+./build.sh probe             # UI click-path + touch-target audit (171 PASS, 575 targets ≥88)
+./build.sh shell-probe       # backend_shell Wi-Fi/flash + protocol tests (293 PASS/ok)
+./build.sh ctl-test          # ctl misc 26 + flash 71 (plus fixture check)
+
+# Web console host build/test
+make -C ../tools/nura/netrec-web TARGET=host
+sh ../tools/nura/netrec-web/tests/test-web.sh   # 352 passed
 ```
 
-- host dependencies: `gcc`, `pkg-config`, SDL2 development package.
+- host dependencies: `gcc`, `pkg-config`, SDL2 development package; Web console needs only
+  `gcc`/`make` (no third-party libraries).
 - aarch64 dependencies: `clang` + Alpine v3.24 musl sysroot (downloaded by `fetch-vendor.sh`).
-- The aarch64 binary is ~2.02 MB: **R28/R30 build = 2,022,560 B, md5
-  `af1c4591b7f5141ee3d2b894c7c58f19`** (R22 was 2,022,496 B / md5
-  `30fe73d514b33bca7ccd7c75f18b34a6`); copy it to `tools/nura/netrec-gui` or point
-  `NETREC_GUI_BIN` at it. The public repo does not ship the binary; the latest image
-  artifact (`8d84dabb…`, source `cc56846`) already embeds this R28/R30 binary (see
-  [docs/wifi-gui.md](docs/wifi-gui.md) §10.4).
-- fonts: `gui/src/font/*.c` are C arrays generated by `gui/tools/gen-fonts.sh` from
-  Noto Sans CJK / Material Icons (~5.8 MB, committed; R22 subset 286 CJK chars; license in
-  [gui/src/font/README.md](gui/src/font/README.md)); re-run `gen-fonts.sh` after changing
-  the UI strings.
+- The R32 aarch64 GUI binary is 2,891,432 B (md5 `66370ae7e3b42f32d8d0750329ad0d1e`);
+  `netrec-web` is 1,046,112 B (md5 `9f9d22bc489cf8f0ba66910984f6e415`). Copy them to
+  `tools/nura/netrec-gui` / `tools/nura/netrec-web-aarch64`, or point `NETREC_GUI_BIN` /
+  `NETREC_WEB_BIN` at them. The public repo ships neither binary nor the R32 image
+  (18,817,024 B, md5 `c5a5e36a0a942758188445a78ce13dbc`), but the R32 image artifact
+  embeds both; older R28/R30 GUI binary was 2,022,560 B / md5
+  `af1c4591b7f5141ee3d2b894c7c58f19`.
+- fonts: `gui/src/font/*.c` are 12 C arrays generated by `gui/tools/gen-fonts.sh` from
+  Noto Sans CJK / Material Icons (~9.7 MB, committed; R32 subset 388 non-ASCII UI chars +
+  39 icons; license in [gui/src/font/README.md](gui/src/font/README.md)); re-run
+  `gen-fonts.sh` after changing the UI strings.
 
 ### 4.3 Flashing prerequisites
 
@@ -208,19 +277,23 @@ git ls-files | wc -l
 ./tools/build-nura-recovery.sh --src ~/mi6-src
 VERIFY_PROFILE=nura ./tools/verify-recovery.sh --skip-device --image artifacts/nura/netrec-nura.img
 
-# 2) GUI host demo and screenshots
+# 2) GUI host demo and screenshots (requires vendor + SDL2; not shipped in the public repo)
 cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 3) host-side unit tests (no phone attached)
-./tools/nura/selftest-host.sh                 # needs a built image (49/49 on the current firmware-free image)
+./tools/nura/selftest-host.sh                 # needs a built image (53/53 on the R32 image)
+./tools/nura/tests/test-ctl-v3.sh             # R32 ctl v3 protocol/lock/backup/restore/log tests (433 cases)
+sh gui/tests/test-ctl-flash.sh                # ctl flash host tests (71 cases)
+sh gui/tests/test-ctl-misc.sh                 # ctl misc host tests (26 cases)
 ./tools/nura/tests/test-wifi.sh               # R17/R28/R30 Wi-Fi backend/ctl protocol (33 cases)
 ./tools/nura/tests/test-ssh.sh                # R19 6-digit code/sshd/shadow/status unit tests (SKIP ≠ PASS)
-./tools/nura/tests/test-runtime.sh            # R27/R28/R30: online check/supervision/fallback/saved-profile (23 cases)
-./tools/nura/tests/test-build-script.sh       # R23: cold-cache fixture build, preflight, git-safe metadata (6 cases)
+./tools/nura/tests/test-runtime.sh            # R27/R28/R30: online check/supervision/fallback/saved-profile (23 cases; run in an isolated session)
+./tools/nura/tests/test-build-script.sh       # R23: cold-cache fixture build, preflight, git-safe metadata (8 cases)
 ./tools/build-nura-recovery.sh --selftest     # R23: build-script host self-checks only (12 checks, no build)
+./tools/nura/netrec-web/tests/test-web.sh     # R32 Web console host suite (352 cases; builds host binary)
 ./tools/remote/selftest.sh                    # remote flashing tools offline self-test (fake device, 72 cases)
 ./tools/remote/test-ssh-parallel.sh           # R19 parallel-session tool unit tests (13 cases)
-# GUI: from gui/ (after fetch-vendor.sh): ./build.sh test (37), probe (30 PASS), shell-probe (226)
+# GUI (after fetch-vendor.sh): ./build.sh test (37), probe (171 PASS / 575 targets 0 violations), shell-probe (293), ctl-test (26+71)
 # verify nura image structure host-only: VERIFY_PROFILE=nura ./tools/verify-recovery.sh --skip-device --image <image>
 #   -> PASS=14 WARN=0 FAIL=0 SKIP=1 (needs the original backup for backup-exists)
 ```
@@ -263,7 +336,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 ├── README.md                  # this file (English, default)
 ├── README.zh-CN.md            # Chinese translation
 ├── DESCRIPTION.txt            # one-line GitHub repository description
-├── AUDIT.md                   # R20 public-export audit (removal list/sensitive-item re-check/build prerequisites; review-fix counts)
+├── AUDIT.md                   # public-export audit (removal list/sensitive-item re-check/build prerequisites; R32 counts)
 ├── LICENSE                    # MIT
 ├── docs/                      # design and engineering notes (sanitized)
 │   ├── nura-recovery.md       #   Nura recovery image: composition/build/device verification
@@ -272,7 +345,8 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 │   ├── recovery-workflow.md   #   remote toolchain and end-to-end flow
 │   ├── flash-rollback.md      #   flash/rollback safety
 │   ├── wifi-*.md              #   Wi-Fi stack, loading, GUI protocol
-│   ├── gui-design.md          #   touch GUI design and build
+│   ├── gui-design.md          #   touch GUI design and build (R14–R30 history)
+│   ├── gui-v3.md              #   R32 GUI v3 + Web console + ctl/lock/init/build/tests
 │   ├── build-pipeline.md      #   bootimg/cpio/injection pipeline
 │   ├── mainline-*.md          #   mainline kernel/distro route research
 │   └── ...
@@ -288,6 +362,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
     ├── bootimg.py, cpio_newc.py, inject-netrec.py, prepare-payload.py
     ├── flash-recovery.sh, verify-recovery.sh, recover-orig.sh, nura-test.sh
     ├── nura/                  #   in-image init and netrec-* scripts (incl. netrec-ssh.sh), ctl, host self-tests
+    │   └── netrec-web/        #   R32 Web console (C11/POSIX, static frontend, host tests)
     └── remote/                #   SSH/HTTP transfer, partition flashing, log collection, dev loop, ssh-parallel
 ```
 
@@ -299,8 +374,9 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   [docs/nura-preaudit.md](docs/nura-preaudit.md)
 - Network stack: [docs/wifi-stack.md](docs/wifi-stack.md), [docs/wifi-loading.md](docs/wifi-loading.md),
   [docs/modem-chain.md](docs/modem-chain.md) (modem/PIL boot)
-- GUI: [docs/gui-design.md](docs/gui-design.md), [docs/wifi-gui.md](docs/wifi-gui.md),
-  [gui/README.md](gui/README.md)
+- GUI: [docs/gui-v3.md](docs/gui-v3.md) (R32 GUI v3 + Web console),
+  [docs/gui-design.md](docs/gui-design.md) (R14–R30 history), [docs/wifi-gui.md](docs/wifi-gui.md),
+  [gui/README.md](gui/README.md), [tools/nura/netrec-web/README.md](tools/nura/netrec-web/README.md)
 - SSH: [docs/ssh-auth.md](docs/ssh-auth.md) (R19 6-digit random login code/public key/parallel sessions)
 - Safety and incidents: [docs/flash-rollback.md](docs/flash-rollback.md),
   [docs/incident-wlan-wedge.md](docs/incident-wlan-wedge.md), [docs/rescue-channel.md](docs/rescue-channel.md)
@@ -349,10 +425,22 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   `netrec_misc_dev()` last-resort fallback is only size-checked (4 MiB); uniqueness
   semantics cover the standard paths and cache-LUN/sysfs scan. See
   [docs/wifi-gui.md](docs/wifi-gui.md) §8 and §10.
-- The public repository ships **no recovery image, no GUI binary and no `recon/`**. The
-  latest image artifact (source `cc56846`, **17,960,960 B**, md5
-  `8d84dabb7c0789837a1e0135907b5e08`) embeds the R28/R30 GUI binary (`af1c4591…`,
-  2,022,560 B) and was device-verified on 2026-12-17; neither artifact is committed.
+- The public repository ships **no recovery image, no GUI/Web binaries, no generated
+  screenshots and no `recon/`**. The latest R32 image artifact (source `c38a527`,
+  **18,817,024 B**, version `r32-gui-v3`, md5 `c5a5e36a0a942758188445a78ce13dbc`) embeds
+  the R32 GUI (2,891,432 B) and `netrec-web` (1,046,112 B) binaries and was device-verified
+  on 2026-12-19; none of these artifacts are committed. The previous R30 image (source
+  `cc56846`, 17,960,960 B, md5 `8d84dabb7c0789837a1e0135907b5e08`, GUI `af1c4591…`)
+  remains documented in [docs/wifi-gui.md](docs/wifi-gui.md) §10.
+- **R32 Web/GUI limits**: the Web console is plain HTTP on the LAN (no TLS), sends
+  `Connection: close` on every response, rejects `Transfer-Encoding: chunked` uploads, and
+  uses single-use stream tokens valid for 300 s with no resume. `/images` is a 4 GiB tmpfs
+  (cleared on reboot) and uploads are capped at 4 GiB with a 256 MiB reserve, so a full
+  5 GiB raw `system` image cannot be staged over Web/RAM (use `system` stream backup to a
+  PC instead). Offline boots keep the kernel default (1970) clock until NTP succeeds;
+  `favicon.ico` is 404. On-device real writes in R32 touched only the recovery partition;
+  boot/system were verified through image-check, review, danger-ack gating, dry-run,
+  cancel and mutual exclusion (host tests cover real paths).
 - GUI/backend follow-ups (P2-1/P2-7): the GUI keeps `state=connecting` + `reboot=1`
   (no `state=rebooting` field and no host C unit test; R30 did not rebuild the GUI), and
   the `|` line protocol still requires symmetric GUI-side parsing/escaping if an SSID
@@ -374,7 +462,10 @@ source-sync commit; documentation and tool fixes are in the three `docs:` commit
 The later **R27/R28 Wi-Fi recovery work** (source commits `30de8bf` and `74ee457`) is synced
 in R29 (`8e01c2b`), and **R30** (source `d587983` R30 fixes + `cc56846` GUI binary/docs
 metadata) is synced in the R30 sync commit **`422291b`**, with docs/README/AUDIT updated in
-the docs commit (HEAD). See §10.1 for the consolidated R27/R28/R30 summary.
+the R29/R30 docs commit. **R32** (source `c38a527`: GUI v3 device rewrite + `netrec-web` Web
+console + ctl/lock/init/NTP/tmpfs/partition fixes) is synced in **`R32_SYNC_SHA`**, followed
+by this docs/README/AUDIT update and a SHA-record follow-up. See §10.1 (R27/R28/R30) and
+§10.2 (R32).
 
 > Commit references: R25 docs/README commits = the three `docs:` commits after `0176249`
 > (`9472dfd`, `0d2feb4`, `08747f6`); source-sync / review-fix commit = **`7db0159`**
@@ -382,9 +473,11 @@ the docs commit (HEAD). See §10.1 for the consolidated R27/R28/R30 summary.
 > reachable in history). R29 source-sync commit = **`8e01c2b`** (source `30de8bf` +
 > `74ee457`; 25 files: 21 modified + 4 new test fixtures). R30 source-sync commit =
 > **`422291b`** (6 modified files + new `tests/fixtures/bin/sync`; R30 source
-> `d587983`/`cc56846`); R29/R30 docs commit = HEAD. File lists below identify every touched
-> path; file counts in [AUDIT.md](AUDIT.md) are current for this commit (`190` files /
-> `11` commits).
+> `d587983`/`cc56846`); R29/R30 docs commit = `07b8da2`. R32 source-sync commit =
+> **`R32_SYNC_SHA`** (source `c38a527`, GUI v3 / R32: 42 new files + 40 modified
+> code/scripts, plus docs/README/AUDIT updates); the final commit only records this SHA so
+> it stays reachable. File lists below identify every touched path; file counts in
+> [AUDIT.md](AUDIT.md) are current for this commit (`232` files / `13` commits).
 
 ### P0
 
@@ -474,6 +567,21 @@ parsing); `netrec_misc_dev` last-resort fallback is only 4 MiB size-checked; WPA
 experimental and not verified against a real AP.
 
 ---
+
+### 10.2 R32 GUI v3 / Web console follow-up (2026-12-19)
+
+Synced from source `c38a527` (commits `8068c20`..`c38a527` on the private GUI v3 branch) in
+the R32 source-sync commit **`R32_SYNC_SHA`**; full scope and sanitization are in
+[AUDIT.md](AUDIT.md) §2.4 and [docs/gui-v3.md](docs/gui-v3.md).
+
+| Area | Change | Main files |
+|---|---|---|
+| ctl v3 | New commands `version`, `image-check`, `image-delete`, `backup-list/start/status/cancel/verify/delete/stream-read`, `restore-check/start/status/cancel`, `op-status`, `lock-info`, `log-list`, `log-read`, `dmesg-summary`, `ui-prefs*`; `status` adds version/build/git, SSH ports, `web_up`/`web_port`, lock fields, `part_*_{dev,size}`; shared `lock.d`/`lock.info`; stream backup one-time token; `file_size_bytes()` + `printf "%.0f"` size parse fixes | `gui/scripts/netrec-ctl.sh`, `tools/nura/gui-netrec-ctl.sh`, `tools/nura/tests/test-ctl-v3.sh`, `gui/tests/{test-ctl-flash,test-ctl-misc}.sh` |
+| Web service | New `netrec-web` C11/POSIX service on 8080: session cookie from per-boot SSH code, rate limit, same-origin checks, static frontend, API for status/version/wifi/images(up/download/delete)/flash/backups(stream)/restore/logs/dmesg/prefs/reboot, 423 lock objects, `/api/status.partitions`, upload cache/ram checks | `tools/nura/netrec-web/**` |
+| Device GUI v3 | Rewritten LVGL GUI: 1080×1920 flat Metro, home + 4 sub-pages, dark/light, zh/en, ≥88×88 touch targets, async ctl v3 backend, real partition sizes, lock status pill, mock scenarios + probe/shell-probe tests; 12 font C files (3 new) and icon map | `gui/**` (excluding vendor/bin/build) |
+| Runtime / init | `/images` 4 GiB tmpfs; background NTP sync (`ntp.aliyun.com`, `pool.ntp.org`); `stage 9` starts/supervises Web console; sysfs `PARTNAME` partition resolution; real boot/recovery 64 MiB / system 5 GiB sizes | `tools/nura/init`, ctl scripts, `gui/src/**`, `netrec-web/api.c` |
+| Build integration | New required inputs `netrec-web-aarch64` (or `NETREC_WEB_BIN`), `netrec-web/static` (or `NETREC_WEB_STATIC_DIR`), `netrec-gui` (or `NETREC_GUI_BIN`); installs `/usr/bin/netrec-web` + `/usr/share/netrec-web/`; build report `web` block; selftest/build-script tests extended | `tools/build-nura-recovery.sh`, `tools/nura/selftest-host.sh`, `tools/nura/tests/test-build-script.sh` |
+| Docs/tests | New `docs/gui-v3.md`; updated README/README.zh-CN/AUDIT, `docs/gui-design.md`, `docs/nura-recovery.md`, `docs/wifi-gui.md`, `docs/flash-rollback.md`, `docs/recovery-workflow.md`, `gui/README.md`, `netrec-web/README.md`; host counts 433/71/26/33/16+1/8/23/352, GUI 37/171 PASS (575 targets 0 violations)/293/26+71, selftest-host 53/53 | docs + tests |
 
 ## 11. License
 

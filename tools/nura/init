@@ -177,21 +177,71 @@ stage 3 "network bring-up (qrtr/rmtfs/ath10k/wpa/sshd)"
 /etc/netrec/netrec-net.sh full
 if netrec_online_now; then
     log "init: online confirmed (wlan0 associated + IPv4 + sshd), entering supervision loop"
+    # Best-effort time sync in the background: the mainline kernel exposes no
+    # RTC, so without this the clock stays at 1970 and backup file names / UI
+    # timestamps look wrong.  Never blocks boot; silently gives up when offline
+    # or when DNS/NTP is unreachable.
+    if command -v ntpd >/dev/null 2>&1; then
+        (
+            for _srv in ntp.aliyun.com pool.ntp.org; do
+                if timeout 6 ntpd -q -n -p "$_srv" >/dev/null 2>&1; then
+                    log "init: time synced via $_srv: $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+                    exit 0
+                fi
+            done
+            log "init: time sync failed (offline or NTP unreachable); clock stays at kernel default"
+        ) &
+    fi
 else
     log "init: network NOT online (assoc+IPv4+sshd incomplete); supervision will retry at 60s and fall back to Android at 180s"
+fi
+
+# --------------------------------------------------------- RAM image disk --
+# /images holds temporary (RAM-backed) images uploaded from the PC Web UI.
+# The rootfs is already RAM-backed but capped at ~2.75 GiB, and persistent
+# /cache is only 256 MiB, so a system image (~3 GB) cannot fit either.  Mount
+# a dedicated 4 GiB tmpfs here: it is cleared on reboot by design, the Web
+# uploader checks its free space (plus MemAvailable) before accepting a file,
+# and the GUI lists /images entries as temporary.
+mkdir -p /images /cache/images 2>/dev/null
+if ! mountpoint -q /images 2>/dev/null; then
+    if mount -t tmpfs -o size=4G,mode=755 tmpfs /images 2>/dev/null; then
+        log "init: /images ramdisk mounted (tmpfs, size=4G, cleared on reboot)"
+    else
+        log "init: WARN /images tmpfs mount failed; using rootfs directory (limited capacity)"
+    fi
 fi
 
 # ------------------------------------------------------------- touch GUI --
 # Touch GUI (fbdev + evdev) is optional: if absent the recovery still works
 # over ssh.  It is started *after* the network bring-up so the first seconds
 # of boot stay on the VT console (kernel logs visible on the panel).
-mkdir -p /images /cache/images 2>/dev/null
 if [ -x /usr/bin/netrec-gui ] && [ -x /usr/share/netrec/netrec-gui.sh ]; then
     stage 8 "touch GUI (fbdev + evdev)"
     NETREC_GUI_LOG="/cache/nura-gui.log" /usr/share/netrec/netrec-gui.sh &
     log "gui: started pid $! (log /cache/nura-gui.log)"
 else
     log "gui: not installed in this image (headless recovery)"
+fi
+
+# ----------------------------------------------------------- web console --
+# GUI v3: lightweight web console on :8080 (PIN login = per-boot SSH code,
+# shared ctl/lock with the touch GUI).  Started after the network bring-up so
+# the first boot seconds stay on the VT console; static assets are in the
+# initramfs, so it works even when /cache is unavailable.  It never blocks
+# boot; the supervision loop below restarts it if it dies.
+if [ -x /usr/bin/netrec-web ] && [ -d /usr/share/netrec-web ]; then
+    stage 9 "web console (http://<device-ip>:8080)"
+    NETREC_WEB_ROOT=/usr/share/netrec-web \
+    NETREC_CTL=/usr/share/netrec/netrec-ctl.sh \
+    NETREC_WEB_LOG=/tmp/netrec-web.log \
+        /usr/bin/netrec-web --port 8080 \
+            --root /usr/share/netrec-web \
+            --ctl /usr/share/netrec/netrec-ctl.sh \
+            --log /tmp/netrec-web.log &
+    log "web: started pid $! (log /tmp/netrec-web.log)"
+else
+    log "web: not installed in this image"
 fi
 
 # ------------------------------------------------------- supervision loop --
@@ -226,6 +276,17 @@ while :; do
     if [ -x /usr/bin/netrec-gui ] && ! pidof netrec-gui >/dev/null 2>&1; then
         log "supervision: GUI gone, restarting"
         NETREC_GUI_LOG="/cache/nura-gui.log" /usr/share/netrec/netrec-gui.sh &
+        sleep 1
+    fi
+    if [ -x /usr/bin/netrec-web ] && ! pidof netrec-web >/dev/null 2>&1; then
+        log "supervision: web console gone, restarting"
+        NETREC_WEB_ROOT=/usr/share/netrec-web \
+        NETREC_CTL=/usr/share/netrec/netrec-ctl.sh \
+        NETREC_WEB_LOG=/tmp/netrec-web.log \
+            /usr/bin/netrec-web --port 8080 \
+                --root /usr/share/netrec-web \
+                --ctl /usr/share/netrec/netrec-ctl.sh \
+                --log /tmp/netrec-web.log &
         sleep 1
     fi
 

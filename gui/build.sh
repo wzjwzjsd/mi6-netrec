@@ -3,7 +3,7 @@
 #
 #   ./build.sh host       build the SDL2 host mock      -> bin/netrec-gui-host
 #   ./build.sh aarch64    cross-build the static binary -> bin/netrec-gui-aarch64
-#   ./build.sh shots      host build + 14-screen screenshots (-> artifacts/gui-screenshots-v3/)
+#   ./build.sh shots      host build + v3 scenario screenshots (-> artifacts/gui-v3-shots/)
 #   ./build.sh run        build + run the interactive host mock
 #   ./build.sh test       run the launcher touch-detection tests (host sh;
 #                         set NETREC_TEST_ALT_SH to also run them under
@@ -29,7 +29,7 @@ cd "$GUI_DIR"
 VENDOR="$GUI_DIR/vendor"
 SYSROOT="$VENDOR/sysroot-aarch64"
 LLD_DIR="$VENDOR/downloads"
-SHOT_DIR="${SHOT_DIR:-$GUI_DIR/../artifacts/gui-screenshots-v3}"
+SHOT_DIR="${SHOT_DIR:-$GUI_DIR/../artifacts/gui-v3-shots}"
 NPROC="$(nproc 2>/dev/null || echo 4)"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -98,7 +98,7 @@ shots() {
             all+=("$f")
             echo "    $out"
         done
-        # contact sheet of all 14 screens: 7 columns x 2 rows, 270x480 each
+        # contact sheet of all screens: 7 columns, 270x480 each
         if [ "${#all[@]}" -gt 0 ]; then
             make_sheet "$SHOT_DIR/all-screens.png" 7 270 480 "${all[@]}" \
                 && echo "    $SHOT_DIR/all-screens.png"

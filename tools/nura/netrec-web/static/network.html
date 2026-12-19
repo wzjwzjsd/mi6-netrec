@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连接与传输 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content" id="content">
+      <div class="page">
+        <div class="page-head">
+          <h1><span data-i18n="net.title">连接与传输</span><small data-i18n="net.title_en">NETWORK &amp; TRANSFER</small></h1>
+          <button type="button" class="btn" id="refreshBtn" data-i18n="common.refresh_status">刷新状态</button>
+        </div>
+
+        <div class="cols">
+          <div class="left">
+            <section class="card cur">
+              <div>
+                <div class="label" data-i18n="net.cur_label">当前连接 · CURRENT CONNECTION</div>
+                <div class="ssid" id="curSsid">—</div>
+                <dl class="kv">
+                  <dt data-i18n="net.signal">信号</dt><dd id="curSignal">—</dd>
+                  <dt data-i18n="net.ip">IP</dt><dd id="curIp" class="mono">—</dd>
+                  <dt data-i18n="net.gw">网关</dt><dd id="curGw" class="mono">—</dd>
+                </dl>
+              </div>
+              <div>
+                <div class="label" data-i18n="net.code_label">连接码 · SSH 密码 / Web PIN</div>
+                <div class="code-note">
+                  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                    <rect x="8" y="16" width="32" height="24"/><path d="M16 16v-4a8 8 0 0116 0v4M24 26v6"/>
+                  </svg>
+                  <span data-i18n="net.code_screen">请查看设备屏幕</span>
+                </div>
+                <div class="lines">
+                  <b class="mono" id="curSsh">—</b>
+                  <a class="url mono" id="curWeb" href="#" target="_blank" rel="noopener">—</a>
+                </div>
+              </div>
+            </section>
+
+            <section class="card wifi">
+              <div class="sec-head">
+                <h3 data-i18n="net.wifi_list">附近的 Wi-Fi 网络</h3>
+                <span class="en" id="scanCount"></span>
+                <button type="button" class="btn btn-accent" id="scanBtn" data-i18n="net.rescan">重新扫描</button>
+              </div>
+              <div id="netLockBanner" class="banner warn hidden" data-i18n="net.lock_banner">有操作正在进行，暂时不能切换网络，请等待完成。</div>
+              <div id="scanError" class="banner danger hidden"></div>
+              <div class="ap-list" id="apList"></div>
+            </section>
+          </div>
+
+          <div class="right">
+            <section class="card info-card">
+              <h3 data-i18n="net.ssh_title">SSH 与传输</h3>
+              <dl>
+                <div class="info-row"><dt data-i18n="net.ssh_cmd">SSH 命令</dt><dd class="mono nowrap" id="infoSsh">—</dd></div>
+                <div class="info-row"><dt data-i18n="net.ssh_port">SSH 端口</dt><dd id="infoPorts">22 / 2222</dd></div>
+                <div class="info-row"><dt data-i18n="net.web_addr">Web 地址</dt><dd class="mono nowrap" id="infoWeb">—</dd></div>
+                <div class="info-row"><dt data-i18n="net.service_status">服务状态</dt><dd id="infoSvc">—</dd></div>
+              </dl>
+              <div class="transfer-box">
+                <div class="tb-head"><span data-i18n="net.pc_transfer">PC 传输</span>
+                  <button type="button" class="infobtn" id="transferHelpBtn" title="传输说明" aria-label="传输说明">i</button>
+                </div>
+                <div class="tb-actions">
+                  <button type="button" class="btn btn-accent" id="imageUpload" data-i18n="net.upload_image">上传镜像…</button>
+                  <button type="button" class="btn" id="backupDownload" data-i18n="net.download_backup">下载备份…</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/network.js"></script>
+</body>
+</html>

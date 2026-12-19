@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content" id="content">
+      <div class="page">
+        <div class="page-head">
+          <h1><span data-i18n="set.title">Web 设置</span><small data-i18n="set.title_en">WEB SETTINGS</small></h1>
+        </div>
+
+        <div class="set-cols">
+          <div class="set-col">
+            <section class="card pref-card">
+              <div class="sec-title"><span data-i18n="set.appearance">外观与语言</span><span class="sub" data-i18n="set.appearance_en">APPEARANCE &amp; LANGUAGE</span></div>
+              <div class="set-row">
+                <div class="set-info"><b data-i18n="set.theme">Web 主题</b></div>
+                <div class="seg" id="themeSeg">
+                  <button type="button" data-t="dark" class="on" data-i18n="theme.dark">深色</button>
+                  <button type="button" data-t="light" data-i18n="theme.light">浅色</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><b data-i18n="set.lang">语言</b></div>
+                <div class="seg" id="langSeg">
+                  <button type="button" data-l="zh" class="on">中文</button>
+                  <button type="button" data-l="en">English</button>
+                </div>
+              </div>
+              <div class="set-note" data-i18n="set.theme_note">主题与语言仅保存在当前浏览器，与设备端设置互不影响。</div>
+            </section>
+
+            <section class="card about-card">
+              <div class="sec-title"><span data-i18n="set.about">关于</span><span class="sub" data-i18n="set.about_en">ABOUT</span></div>
+              <dl class="about-kv">
+                <dt data-i18n="set.device">设备</dt><dd id="aboutDevice">—</dd>
+                <dt data-i18n="set.recovery">Recovery</dt><dd id="aboutVersion">—</dd>
+                <dt data-i18n="set.build_date">构建日期</dt><dd id="aboutBuild" class="mono">—</dd>
+                <dt data-i18n="set.kernel">内核</dt><dd id="aboutKernel" class="mono">—</dd>
+              </dl>
+              <div class="badges">
+                <span class="badge ok" data-i18n="set.badge_theme">深色 / 浅色</span>
+                <span class="badge" data-i18n="set.badge_lang">中文 / English</span>
+                <span class="badge" data-i18n="set.badge_dryrun">试运行（不写入）</span>
+                <span class="badge" data-i18n="set.badge_verify">写入后核对</span>
+              </div>
+            </section>
+          </div>
+
+          <div class="set-col">
+            <section class="card reboot-card">
+              <h3>
+                <svg width="20" height="20" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                  <path d="M24 5v18"/><path d="M14 12a16 16 0 1 0 20 0"/>
+                </svg>
+                <span data-i18n="set.reboot">重启回 Android</span>
+              </h3>
+              <div class="warnline" data-i18n="set.reboot_warn">需再次确认 · 有操作进行中时暂时不可用</div>
+              <button type="button" class="btn btn-danger btn-lg" id="rebootBtn" data-i18n="set.reboot_btn">重启回 Android…</button>
+            </section>
+
+            <section class="card session-card">
+              <h3 data-i18n="set.session">会话与访问安全</h3>
+              <div class="srow">
+                <span class="k" data-i18n="set.cur_session">当前会话</span>
+                <span class="v"><span class="ok-text" data-i18n="set.cur_session_val">已登录 · 保持本次会话</span></span>
+              </div>
+              <div class="srow">
+                <span class="k" data-i18n="set.code">连接码</span>
+                <span class="v" data-i18n="set.code_val">显示在设备屏幕 · 重启或换 Wi-Fi 后更新</span>
+              </div>
+              <div class="srow">
+                <span class="k" data-i18n="set.access">访问安全</span>
+                <span class="v" data-i18n="set.access_val">HTTP 明文（无 HTTPS）· 仅可信本地网络</span>
+              </div>
+              <div class="srow">
+                <span class="k" data-i18n="set.session_mgmt">会话管理</span>
+                <span class="v"><button type="button" class="btn btn-sm" id="logoutBtn" data-i18n="logout">退出登录</button></span>
+              </div>
+            </section>
+
+            <section class="card links-card">
+              <h3 data-i18n="set.diag">诊断与日志</h3>
+              <div class="link-row">
+                <div class="tx"><b data-i18n="set.diag_logs">查看设备日志</b><span data-i18n="set.diag_logs_sub">原始诊断日志与系统日志</span></div>
+                <button type="button" class="btn" id="logsBtn" data-i18n="set.open_logs">打开日志</button>
+              </div>
+              <div class="link-row">
+                <div class="tx"><b data-i18n="set.ssh_access">SSH 访问</b><span class="mono" id="sshText">—</span></div>
+                <button type="button" class="btn" id="copySshBtn" data-i18n="set.copy_ssh">复制命令</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/settings.js"></script>
+</body>
+</html>

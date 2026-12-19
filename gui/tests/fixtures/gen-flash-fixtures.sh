@@ -43,7 +43,9 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 OUT="$TMP/out"
 FAKEBIN="$TMP/bin"
 EMPTYSYS="$TMP/empty-sys"
-mkdir -p "$OUT" "$FAKEBIN" "$EMPTYSYS" "$TMP/root-empty"
+mkdir -p "$OUT" "$FAKEBIN" "$EMPTYSYS/full" "$TMP/root-empty"
+# /dev/full pseudo-size (8 MiB) so the real-write error case passes precheck
+printf '16384\n' >"$EMPTYSYS/full/size"
 
 # ---- fake CLI tools seen by the real ctl script ---------------------------
 cat >"$FAKEBIN/sleep" <<EOF
@@ -102,7 +104,15 @@ mk_case() {
     _d="$TMP/case-$_name"
     rm -rf "$_d"
     mkdir -p "$_d/root/etc/netrec" "$_d/root/images" "$_d/root/dev" "$_d/run"
-    head -c 8388608 /dev/zero >"$_d/root/images/test-recovery.img"
+    # valid Android boot image header (ANDROID! + header v0 fields)
+    python3 - "$_d/root/images/test-recovery.img" 8388608 <<'PY'
+import struct, sys
+path, size = sys.argv[1], int(sys.argv[2])
+hdr = b"ANDROID!" + struct.pack("<9I", 1, 0, 1, 0, 0, 0, 0, 4096, 0)
+with open(path, "wb") as f:
+    f.write(hdr)
+    f.write(b"\0" * (size - len(hdr)))
+PY
     if [ -z "$_target" ]; then
         _target="$_d/root/dev/sda15"
         head -c 8388608 /dev/zero >"$_target"
@@ -113,8 +123,8 @@ TARGET_PART=recovery
 TARGET_PART_DEV=$_target
 MISC_PART_DEV=
 FLASH_DRYRUN=$_dry
-IMAGES_DIRS="$_d/root/images"
-ROLLBACK_IMG="$_d/root/no-such-rollback.img"
+IMAGES_DIRS="/images"
+ROLLBACK_IMG="/no-such-rollback.img"
 SSH_PORT=22
 EOF
     printf '%s\n' "$_d"
@@ -191,7 +201,7 @@ unset FAKE_SLEEP_MARK FAKE_SLEEP_RELEASE
 # ---- 4) done (real write to a regular file) -------------------------------
 D=$(mk_case real 0)
 run_ctl "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" \
-    flash-start "$D/root/images/test-recovery.img" >/dev/null 2>&1
+    flash-start "$D/root/images/test-recovery.img" dryrun=0 confirm=1 >/dev/null 2>&1
 wait_for_state "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" done \
     >"$OUT/flash-status-done-real.txt" || {
     echo "gen-flash-fixtures: real write never reported done" >&2
@@ -209,7 +219,7 @@ run_ctl "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" flash-status \
 # ---- 6) error: dd failure (real write to /dev/full) -----------------------
 D=$(mk_case err-real 0 "/dev/full")
 run_ctl "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" \
-    flash-start "$D/root/images/test-recovery.img" >/dev/null 2>&1
+    flash-start "$D/root/images/test-recovery.img" dryrun=0 confirm=1 >/dev/null 2>&1
 wait_for_state "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" error \
     >"$OUT/flash-status-error-real.txt" || {
     echo "gen-flash-fixtures: dd failure never reported error" >&2
@@ -243,6 +253,12 @@ unset FAKE_REBOOT_LOG
 D=$(mk_case rollback-missing 1)
 run_ctl "$D/root" "$D/run" "$D/root/etc/netrec/netrec.conf" rollback-start \
     >"$OUT/rollback-missing.stdout.txt" 2>/dev/null
+
+# opid is random per run; normalize it so --check stays deterministic
+for _f in "$OUT"/flash-status-*.txt; do
+    [ -f "$_f" ] || continue
+    sed -i 's/^opid=op-[0-9a-f]*$/opid=op-fixture/' "$_f"
+done
 
 # ---- compare / install ----------------------------------------------------
 FILES="

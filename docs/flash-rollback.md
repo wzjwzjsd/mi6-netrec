@@ -391,3 +391,23 @@ adb connect <手机新IP>:5555 && adb devices
 
 - 2026-12-12 22:1x（r5-flash-safety）：首版。脚本 3 个 + 本手册；完成只读实测（md5 一致、boot 一致、toybox dd 限制、staging/rehearse 链路、execute 守卫）；设备零写入。
 - 2026-12-12 22:15+（r5-flash-safety）：按 lead 更新，verify 增加 hybrid 硬约束（page=4096 / kernel_size=16682232 / ramdisk≤32MiB）与内核版本串检查（stock `4.4.78-perf-g075c3f9`，`4.4.78-perf+` 直接 FAIL）；用 TWRP 原始镜像（FAIL）与合成 hybrid（PASS）双向实测；recover-orig 回滚说明补充 hybrid 起不来的处置。
+
+---
+
+## 10. R32 补充：GUI v3 / Web 控制台共用安全规则（2026-12-19）
+
+- **入口**：设备端 GUI v3 与 PC Web 控制台（`http://<device-ip>:8080`，6 位连接码登录）都通过
+  `netrec-ctl.sh` 刷写/备份/恢复，并与命令行工具共享同一操作锁（同一时刻只允许一个 `flash`/
+  `backup`/`backup-stream`/`restore`）。
+- **默认安全**：目标白名单仅 `boot`/`recovery`/`system`；试运行默认不写设备；正式刷写/恢复须
+  `confirm=1`，`system` 另须 `danger_ack=1`（勾选风险 + 长按 2 秒）；写入后从目标分区回读并比对
+  md5（不一致 `verify-failed`）；`boot`/`recovery` 正式写前默认自动快照旧分区；boot/recovery 镜像
+  须通过 Android bootimg 头校验；`system` 备份只允许直接保存到电脑（`stream-only`）。
+- **设备容量**：`/cache` 约 256 MiB；`/images` 为 init 挂载的 4 GiB tmpfs（重启清空）；目标分区按
+  sysfs `PARTNAME` 动态解析（真机 boot/recovery 64 MiB、system 5 GiB），`/api/status.partitions`
+  暴露真实容量。Web 上传上限 4 GiB（RAM 暂存预留 256 MiB），完整 5 GiB raw system 镜像不能经
+  Web/RAM 暂存后刷写，请使用流式备份。
+- **真机验证边界**：R32 真机只实际写入 recovery（写前快照 + 写后回读校验）；boot/system 仅验证
+  image-check、审核、危险确认门控、试运行、取消与互斥，未在真机写入 userdata/boot/Android。
+- **构建/测试**：详见 [docs/gui-v3.md](gui-v3.md)；`test-ctl-v3.sh` 433、`test-ctl-flash.sh` 71、
+  `test-ctl-misc.sh` 26、`netrec-web/tests/test-web.sh` 352、`selftest-host.sh` 53/53。

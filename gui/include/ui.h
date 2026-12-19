@@ -23,8 +23,8 @@ int   ui_get_screen(ui_t *ui);
 /** Feed an input event from the platform (touch queue / keyboard). */
 void  ui_input(ui_t *ui, const netrec_input_event_t *ev);
 
-/** Mock/demo hook: open the WPA password dialog for an AP (screenshots). */
-void  ui_wifi_demo_password(ui_t *ui, const char *ssid);
+/** Mock/demo hook: force a screenshot scenario presentation. */
+void  ui_demo_scenario(ui_t *ui, int scenario);
 
 /** Primary action for Enter on the current page. */
 void  ui_primary_action(ui_t *ui);

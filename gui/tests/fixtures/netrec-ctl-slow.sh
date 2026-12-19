@@ -1,43 +1,48 @@
 #!/bin/sh
 # netrec-ctl-slow.sh — host fixture with deliberately slow ctl commands.
-#
-# Used by tests/shell_flash_probe.c to prove R22 P1-13: every periodic ctl
-# call (status 600 ms, images 800 ms, log-tail 300 ms, flash-status 400 ms)
-# runs asynchronously, so backend_poll() itself stays fast and the LVGL loop
-# keeps processing touch/key events.  Before R22 a single poll could block for
-# >1.7 s on this fixture.
+# Used to prove periodic ctl calls run asynchronously so backend_poll()
+# stays fast and the LVGL loop keeps processing events.
 set -u
 RUN="${NETREC_RUN:-/tmp/netrec}"
 mkdir -p "$RUN" 2>/dev/null || true
 FIX=$(cd "$(dirname "$0")" && pwd)
 cmd="${1:-}"
+shift 2>/dev/null || true
 
 case "$cmd" in
 status)
     sleep 0.6
-    printf 'mode=recovery\n'
-    printf 'device=Xiaomi Mi 6 (sagit)\n'
-    printf 'kernel=4.4.78-perf-g075c3f9\n'
+    printf 'mode=recovery\ndevice=Android 设备\nkernel=Linux 4.4.78 · aarch64\n'
+    printf 'version=3.0\nbuild=2026-12-17\ngit=gui-v3\ngui_version=3.0\n'
     printf 'wifi=up\nssid=SlowAP\nip=192.168.2.240\ngateway=192.168.2.1\n'
-    printf 'iface=wlan0\nwifi_signal=66\nssh_up=1\nadb_up=0\n'
-    printf 'target_part=recovery\n'
-    printf 'target_dev=/dev/disk/by-partlabel/recovery\n'
-    printf 'flash_dryrun=1\n'
+    printf 'iface=wlan0\nwifi_signal=66\nssh_up=1\nssh_ports=22 2222\nssh_port=22\n'
+    printf 'SSH_CODE=314159\nweb_up=1\nweb_port=8080\ntarget_part=recovery\n'
+    printf 'target_dev=/dev/disk/by-partlabel/recovery\nflash_dryrun=1\n'
+    printf 'lock=idle\nlock_owner=\nlock_op=\nlock_opid=\nlock_message=\n'
+    printf 'images_count=1\nbackups_count=1\nstock_backup=0\n'
     ;;
-images)
+images|scan-images)
     sleep 0.8
     printf 'image|slow.img|8388608|-|/images/slow.img|1700000000\n'
     ;;
-scan-images)
-    sleep 0.8
-    printf 'image|slow.img|8388608|-|/images/slow.img|1700000000\n'
+backup-list)
+    sleep 0.2
+    printf 'backup|slow-bk.img|recovery|67108864|-|1700000000|stock=0|source=/cache/backups/slow-bk.img\n'
     ;;
-log-tail)
+ui-prefs)
+    sleep 0.1
+    printf 'theme=dark\nlang=zh\n'
+    ;;
+log-read)
     sleep 0.3
     printf 'slow log line\n'
     ;;
+dmesg-summary)
+    sleep 0.1
+    printf 'slow dmesg line\n'
+    ;;
 flash-start)
-    cp "$FIX/flash-status-running.txt" "$RUN/flash.state"
+    sed "s/^dryrun=.*/dryrun=1/" "$FIX/flash-status-running.txt" >"$RUN/flash.state"
     ;;
 flash-status)
     sleep 0.4

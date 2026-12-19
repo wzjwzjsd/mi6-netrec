@@ -145,10 +145,13 @@ for req in init bin/busybox.static bin/sh sbin/wpa_supplicant usr/sbin/dropbear 
            usr/bin/rmtfs usr/bin/tqftpserv usr/bin/pd-mapper usr/bin/diag-router \
            lib/modules/6.0.0/modules.dep etc/netrec/netrec.conf \
            etc/netrec/netrec-watchdog.sh sbin/netrec-ctl \
+           usr/bin/netrec-web usr/share/netrec-web/index.html \
            lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin; do
     [ -e "$T/$req" ] && PASS=$((PASS+1)) && printf '  \033[1;32mPASS\033[0m ramdisk has %s\n' "$req" \
         || { FAIL=$((FAIL+1)); printf '  \033[1;31mFAIL\033[0m ramdisk missing %s\n' "$req"; }
 done
+t "web console binary executable" bash -c "[ -x '$T/usr/bin/netrec-web' ]"
+t "web frontend static index present" bash -c "[ -s '$T/usr/share/netrec-web/index.html' ]"
 t "/init shebang" bash -c "head -n1 '$T/init' | grep -qx '#!/bin/sh'"
 t "/init executable bit" bash -c "[ -x '$T/init' ]"
 t "/bin/sh resolves inside ramdisk" bash -c "[ -e '$T/bin/sh' ]"

@@ -9,11 +9,14 @@
 > 测试/fixture 文件、修改 38 个代码/脚本文件），以及一个仅回填同步 SHA 的跟进提交。
 > **R27/R28/R30** 随后同步：`8e01c2b`（源 `30de8bf` + `74ee457`，25 个文件：21 修改 +
 > 4 个新测试 fixture）、**`422291b`**（R30 源 `d587983`/`cc56846`；6 个修改 + 新 fake
-> `sync` fixture），以及 R29/R30 文档/README/AUDIT 更新（docs commit，HEAD）→ 共
-> **11 个 commit / 190 个文件**。逐条修复清单见 [README §10](README.md#10-2026-12-17-review-fixes)。
+> `sync` fixture），以及 R29/R30 文档/README/AUDIT 更新（docs commit `07b8da2`）→ 共
+> **11 个 commit / 190 个文件**。**R32 GUI v3**（2026-12-19，源仓库 `c38a527`）随后同步：
+> 源码+文档提交 **`R32_SYNC_SHA`** 新增 42 个文件、修改 49 个文件，回填 SHA 的跟进提交为
+> HEAD → 共 **13 个 commit / 232 个文件**。逐条修复清单见
+> [README §10](README.md#10-2026-12-17-review-fixes)。
 > 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 三次 commit（无旧历史）；
 > 2026-12-17 修复在公开仓库中作为 docs 提交与源码同步提交追加。
-> 本文件记录：移除清单、R19/R22–R25/R27–R30 增量脱敏、敏感项清理与复查命令、当前规模、构建前置、保留项判断、审阅修复核对入口。
+> 本文件记录：移除清单、R19/R22–R25/R27–R30/R32 增量脱敏、敏感项清理与复查命令、当前规模、构建前置、保留项判断、审阅修复核对入口。
 
 ## English summary
 
@@ -26,20 +29,27 @@ source-sync commit **`7db0159`** (R22–R25 code/test fixes committed in the pri
 follow-up. Later R27/R28/R30 hardening is synced in **`8e01c2b`** (source `30de8bf` + `74ee457`;
 25 files: 21 modified + 4 new fixtures) and **`422291b`** (R30 source `d587983`/`cc56846`; 6
 modified files + new fake `sync` fixture), with README/docs/AUDIT aligned in the R29/R30 docs
-commit (HEAD). Current state: **11 commits / 190 files**; commit and file counts in §4 and §7
-are verified live. The export was produced with `git archive`, then all internal evidence notes
-(`recon/`, including R22–R25/R27–R30 review notes, `r30-fixes-report.md`,
+commit, then **R32 GUI v3** (source `c38a527`, 2026-12-19) in **`R32_SYNC_SHA`** (42 new text
+files + 49 modified files: device LVGL GUI rewrite, `netrec-web` Web console, ctl v3/shared
+lock, init `/images` 4 GiB tmpfs + NTP, dynamic sysfs partition resolution, build/test/doc
+updates), plus a SHA-record follow-up. Current state: **13 commits / 232 files**; commit and
+file counts in §4 and §7 are verified live. The export was produced with `git archive`, then all internal evidence notes
+(`recon/`, including R22–R25/R27–R30/R32 review notes, `r32-public-sync-notes.md`,
+`gui-v3-realdevice-20261219.md`, `phase2-*.md`, `r30-fixes-report.md`,
 `full-code-review-20261217.md`, the R30 test fixture sync commit is text-only, and
-`recon/r22-review-gui-shots/`), large artifacts (`artifacts/`, images, logs, backups), binaries
-(`tools/nura/netrec-gui*`, the latest 2,022,560 B / md5 `af1c4591…` GUI build is not committed),
+`recon/r22-review-gui-shots/` / `recon/gui-v3-impl-shots/`), large artifacts (`artifacts/`, images, logs, backups), binaries
+(`tools/nura/netrec-gui*`, `tools/nura/netrec-web-aarch64`, the latest R32 GUI 2,891,432 B /
+md5 `66370ae7…` and `netrec-web` 1,046,112 B / md5 `9f9d22bc…` builds are not committed),
 internal GitHub/SSH setup docs, the internal project plan and status snapshot (`docs/plan.md`,
 `docs/STATUS-20261213.md`), device-unique identifiers (serial/MAC/SSIDs/host paths/key
 fingerprints), restore checksums and default credentials were removed or replaced. R19,
-R22–R25 and R27–R30 files were sanitized with the same rules: old fixed password hash not
+R22–R25, R27–R30 and R32 files were sanitized with the same rules: old fixed password hash not
 published (the R23 build no longer writes any fixed password at all), example 6-digit code
 `123456` replaced by `314159`, fake key fixtures de-shaped, mock/test SSIDs mapped (`MyRouter-*`),
 new fixtures reviewed one by one (the R24 `dd-output-*` fixtures keep only dd output lines; R30
-adds a five-line fake `sync` stub). Verification commands and their results are listed in
+adds a five-line fake `sync` stub; R32 keeps synthetic `HomeNet-*` mock SSIDs, the synthetic
+mock md5 `6d4f8a2c1e9b7d3f5a0c2e4b6d8f1a3c`, and maps the 6-digit test code to `314159` and
+the test PSK to `changeme`). Verification commands and their results are listed in
 §3–§4 and §7. The repository is source-only: no recovery images, no device dumps, no third-party
 binaries; build inputs (Nura/pmOS APKs, Alpine packages, LVGL/fonts/sysroot, and the aarch64 GUI
 binary) must be fetched/built by the user. License: MIT (generated font data retains upstream
@@ -52,12 +62,12 @@ translation.
 
 | 项 | 值 |
 |---|---|
-| 源仓库 | `mi6_netrec`（私有开发仓库）；R18 = `bb7aa6e`，R19 = `af3a85a`，R22–R25 审阅修复 = `90cf654`，R27 = `30de8bf`，R28 = `74ee457`，R30 = `d587983`（R30 修复）+ `cc56846`（GUI 二进制/文档元数据） |
+| 源仓库 | `mi6_netrec`（私有开发仓库）；R18 = `bb7aa6e`，R19 = `af3a85a`，R22–R25 审阅修复 = `90cf654`，R27 = `30de8bf`，R28 = `74ee457`，R30 = `d587983`（R30 修复）+ `cc56846`（GUI 二进制/文档元数据），R32 GUI v3 = `c38a527`（含 `8068c20`..`c38a527` 阶段 2 分支） |
 | 导出命令 | 第一次 `git archive bb7aa6e`；R19 增量 = `git diff bb7aa6e af3a85a` 应用到已脱敏树 + 新文件按同一规则脱敏；2026-12-17 源码同步 = 按 `c046afe..90cf654` 的 R22–R25 变更、R27/R28 (`30de8bf`/`74ee457`) 与 R30 (`d587983`) 变更逐文件对照公开版脱敏写入（先 `git show <rev>:<path>` 取源文件，再套用既有脱敏映射；未直接导出 `recon/`、`artifacts/`、`tools/out/`、GUI 二进制） |
-| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件；双语 README 与 `DESCRIPTION.txt`（2 个新文件）；2026-12-17 审阅修复的 docs/README 更新（三个 docs 提交）与 R22–R25 源码/测试/新 fixture（40 个新文件 + 38 个修改文件）；R27/R28 同步（`8e01c2b`，21 修改 + 4 新 fixture）与 R30 同步（`422291b`，6 修改 + 1 新 fake `sync` fixture）；R29/R30 docs 更新 |
-| 不含 | `recon/` 证据簿（含 R22–R25/R27–R30 审阅笔记、`recon/r30-fixes-report.md`、`full-code-review-20261217.md` 与 `recon/r22-review-gui-shots/`）、`artifacts/` 产物、任何设备镜像/备份/日志/密钥、`tools/out/**`、`docs/plan.md`、`docs/STATUS-20261213.md`、`docs/github-ssh-setup.md`、`tools/github/**`、`gui/vendor|bin|build/**`、`tools/nura/netrec-gui`（二进制） |
-| 历史 | 新仓库 3 个初始 commit（initial + R19 增量 + 双语 README）+ 3 个 R25 docs 提交 + 1 个 R22–R25 源码同步提交 + 1 个 hash 回填跟进提交 + 1 个 R27/R28 同步提交 + 1 个 R30 同步提交 + 1 个 R29/R30 docs 提交 = 11 个 commit；作者均为 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
-| 源仓库后续变动 | R22–R25 审阅修复（`90cf654`）、R27/R28（`30de8bf`/`74ee457`）与 R30（`d587983`/`cc56846`）均已同步进本仓库；源仓库此后新改动需另行走同一脱敏/审计流程 |
+| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件；双语 README 与 `DESCRIPTION.txt`（2 个新文件）；2026-12-17 审阅修复的 docs/README 更新（三个 docs 提交）与 R22–R25 源码/测试/新 fixture（40 个新文件 + 38 个修改文件）；R27/R28 同步（`8e01c2b`，21 修改 + 4 新 fixture）与 R30 同步（`422291b`，6 修改 + 1 新 fake `sync` fixture）；R29/R30 docs 更新；R32 源码+文档同步（`R32_SYNC_SHA`：源 `c38a527`，42 新文件 + 49 修改文件，含设备 GUI v3、netrec-web、ctl v3/共享锁、init/构建/测试/文档） |
+| 不含 | `recon/` 证据簿（含 R22–R25/R27–R30/R32 审阅笔记、`r32-public-sync-notes.md`、`gui-v3-realdevice-20261219.md`、`phase2-*.md`、`recon/r30-fixes-report.md`、`full-code-review-20261217.md`、`recon/r22-review-gui-shots/` 与 `recon/gui-v3-impl-shots/`）、`artifacts/` 产物、任何设备镜像/备份/日志/截图/密钥、`tools/out/**`、`docs/plan.md`、`docs/STATUS-20261213.md`、`docs/github-ssh-setup.md`、`tools/github/**`、`gui/vendor|bin|build/**`、`tools/nura/netrec-gui`、`tools/nura/netrec-web-aarch64`、`tools/nura/netrec-web/build/**`（二进制/构建产物） |
+| 历史 | 新仓库 3 个初始 commit（initial + R19 增量 + 双语 README）+ 3 个 R25 docs 提交 + 1 个 R22–R25 源码同步提交 + 1 个 hash 回填跟进提交 + 1 个 R27/R28 同步提交 + 1 个 R30 同步提交 + 1 个 R29/R30 docs 提交 + 1 个 R32 源码+文档提交 + 1 个 R32 hash 回填跟进提交 = 13 个 commit；作者均为 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
+| 源仓库后续变动 | R22–R25 审阅修复（`90cf654`）、R27/R28（`30de8bf`/`74ee457`）、R30（`d587983`/`cc56846`）与 R32 GUI v3（`c38a527`）均已同步进本仓库；源仓库此后新改动需另行走同一脱敏/审计流程 |
 
 ### 1.1 commit 的组成
 
@@ -73,7 +83,9 @@ translation.
 | hash 回填（第 8 个 commit） | 仅把源码同步 commit 的短 SHA 填入 README §10 / AUDIT §9（因 amend 会改变 commit SHA，故单独回填以保持引用真实可达）；不增删文件 | +0 → 185 |
 | R27/R28 同步 `8e01c2b` | 源 `30de8bf`（R27）+ `74ee457`（R28）：Wi-Fi 恢复加固、GUI `reboot=1`、launcher DEV_ROOT、verify-recovery nura profile；21 个修改 + 4 个新 fixture（`pidof`、`reboot`、`reboot-wifi.sh`、`wpa_supplicant`） | +4 → 189 |
 | R30 同步 `422291b` | 源 `d587983`/`cc56846`：60s 仅 reassociate、坏 profile `.bad`+BCB+重启、控制字符拒绝、staged profile/BCB 先行、misc sed/白名单+4 MiB、WPA3 SAE、墙钟监督、测试 33/23；6 个修改 + 新 fake `sync` fixture | +1 → 190 |
-| R29/R30 docs 提交（HEAD） | README.md/README.zh-CN.md/AUDIT.md、docs/{wifi-gui,nura-recovery,gui-design}.md、gui/README.md 同步 R27/R28/R30 行为、新镜像/ GUI 事实、测试计数 33/23 与审计计数；不增删文件 | +0 → 190 |
+| R29/R30 docs 提交 `07b8da2` | README.md/README.zh-CN.md/AUDIT.md、docs/{wifi-gui,nura-recovery,gui-design}.md、gui/README.md 同步 R27/R28/R30 行为、新镜像/ GUI 事实、测试计数 33/23 与审计计数；不增删文件 | +0 → 190 |
+| R32 源码同步+文档 `R32_SYNC_SHA` | 源仓库 `c38a527`：GUI v3 设备重写 + `netrec-web` Web 控制台 + ctl v3/共享锁 + init `/images` tmpfs/NTP + sysfs 分区解析 + 构建/测试/新文档/脱敏；42 个新文件 + 49 个修改文件（40 代码/脚本 + `gui/README.md` + 5 篇 docs + README/README.zh-CN/AUDIT） | +42 → 232 |
+| R32 hash 回填（第 13 个 commit，HEAD） | 仅把源码同步 commit 的短 SHA 填入 README/README.zh-CN/AUDIT §9 并同步体积数字；不增删文件 | +0 → 232 |
 
 R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`、`tools/nura/netrec-net.sh`、
 `tools/nura/gui-netrec-ctl.sh`、`gui/scripts/netrec-ctl.sh`）只含 `netrec-ssh.sh` 安装/挂钩与
@@ -83,9 +95,11 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 
 | 路径 | 数量/大小 | 原因 |
 |---|---|---|
-| `recon/**` | R20 时 20 文件 / ~340 KB；R22–R25 新增审阅笔记与 `recon/r22-review-gui-shots/` | 内部侦察证据簿：含真实设备 IP/MAC/序列号、主机路径、SSH 公钥指纹、刷机日志、R22–R25 审阅证据等 |
+| `recon/**` | R20 时 20 文件 / ~340 KB；R22–R25 新增审阅笔记与 `recon/r22-review-gui-shots/`；R32 新增 `phase2-*.md`、`gui-v3-realdevice-20261219.md`、`gui-v3-impl-shots/**`、`r32-public-sync-notes.md` | 内部侦察证据簿：含真实设备 IP/MAC/序列号、主机路径、SSH 公钥指纹、刷机日志、R22–R25/R32 审阅证据与真机截图等 |
 | `artifacts/**` | 未进入 archive（源仓库根 `.gitignore` 已排除；工作区 1.5 GB+） | recovery 镜像成品、GUI 截图、boot/dmesg 日志、探测结果、备份相关、`*.img` |
-| `tools/nura/netrec-gui` | 2,022,496 B（R22 重建） | aarch64 二进制（GUI 静态可执行文件），改由 `gui/` 源码 + 构建脚本产出（公开 clone 需 `gui/build.sh aarch64` 后拷入或设 `NETREC_GUI_BIN`） |
+| `tools/nura/netrec-gui` | R22 2,022,496 B；R28/R30 2,022,560 B；R32 2,891,432 B（md5 `66370ae7e3b42f32d8d0750329ad0d1e`） | aarch64 二进制（GUI 静态可执行文件），改由 `gui/` 源码 + 构建脚本产出（公开 clone 需 `gui/build.sh aarch64` 后拷入或设 `NETREC_GUI_BIN`） |
+| `tools/nura/netrec-web-aarch64` | R32 1,046,112 B（md5 `9f9d22bc489cf8f0ba66910984f6e415`） | R32 Web 控制台 aarch64 静态二进制；改由 `make -C tools/nura/netrec-web TARGET=aarch64` 构建后拷入或设 `NETREC_WEB_BIN` |
+| `tools/nura/netrec-web/build/**` | host/aarch64 构建产物 | 构建中间文件与二进制，不提交；测试后可 `make clean` |
 | `tools/nura/netrec-gui-host` | HEAD 中不存在 | host 版重构产物，同属构建输出 |
 | `tools/github/**` | 12.9 KB | 含本机路径/密钥路径的 GitHub 推送脚本 |
 | `docs/github-ssh-setup.md` | 23 KB | 含本机 SSH 配置、公钥指纹、GitHub 账号信息与 authenticated push 细节 |
@@ -167,6 +181,33 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
   experimental）。源仓库的内部 `recon/{r30-fixes-report.md,full-code-review-20261217.md}`
   等未复制。
 
+### 2.4 R32 GUI v3 / Web 控制台源码同步增量（源 `c38a527`）
+
+新增 **42 个文本文件**：
+
+| 分组 | 文件数 | 内容 | 脱敏/检查 |
+|---|---|---|---|
+| `gui/src/font/` | 3 | `ui_font_cjk_bold_40.c`、`ui_font_icon_32.c`、`ui_font_num_128.c`（生成字体 C） | 纯生成数据，无路径/凭据 |
+| `docs/` | 1 | `docs/gui-v3.md`（公开改写版） | 去掉主机绝对路径、`recon/` 引用、内部验收/截图路径与真实 PIN；注明截图/镜像/二进制不发布 |
+| `tools/nura/tests/` | 1 | `test-ctl-v3.sh`（433 项 ctl v3 host 测试） | `123456` 数值覆盖改为 `314159`；仅临时目录/fake 设备，不含真实路径/标识 |
+| `tools/nura/netrec-web/` | 37 | C 源（`netrec-web.c`/`api.c`/`http.c`/`json.c`/`session.c`/`ctl.c`/`md5.c` 与头文件）、`Makefile`、`.gitignore`、`README.md`、`static/`（20 个页面/JS/CSS/README）、`tests/test-web.sh` | 测试 PIN/文档示例 `123456`→`314159`；静态页/JS 无外链/CDN；无主机路径/真实 SSID/凭据；测试用合成 IP `.240` 与假日志 tokens；`netrec-web` C 源无真实设备标识 |
+
+修改 **49 个文件**：40 个代码/脚本/fixture（`gui/`：`build.sh`、`lv_conf.h`、`include/{netrec,ui,ui_icons,ui_strings}.h`、
+`scripts/netrec-ctl.sh`、`src/{backend_mock,backend_shell,backend_util,main,ui}.c`、6 个已有字体 C、
+`tests/{fixtures/*,shell_flash_probe.c,shell_wifi_probe.c,test-ctl-flash.sh,ui_probe.c}`、`tools/{gen-fonts.sh,icons.txt}`；
+`tools/build-nura-recovery.sh`、`tools/nura/{gui-netrec-ctl.sh,init,selftest-host.sh}`、
+`tools/nura/tests/test-build-script.sh`），加 `gui/README.md`、5 篇 docs、
+`README.md`/`README.zh-CN.md`/`AUDIT.md`。脱敏要点：`374152`→`314159`（`backend_mock.c`、
+`netrec-ctl-stub.sh`、`netrec-ctl-slow.sh`、`shell_wifi_probe.c`）；`12345678`→`changeme`
+（`ui.c` 演示场景、`shell_wifi_probe.c`）；`192.168.2.137`→`192.168.2.50`（stub、probe）；
+新增 mock 使用合成 SSID `HomeNet-2.4G/5G`、合成 md5 `6d4f8a2c1e9b7d3f5a0c2e4b6d8f1a3c`
+并保留（测试期望同步）；`tools/build-nura-recovery.sh` 保留既有公开映射（`$HOME/mi6-src`、
+`id_ed25519`、`mi6-netrec`、`MyRouter-*`、`test-selftest-pubkey-fixture`、无固定密码文案）；
+`docs/gui-design.md`/`nura-recovery.md`/`wifi-gui.md`/`flash-rollback.md`/`recovery-workflow.md`
+仅追加公开化的 R32 事实；`gui/README.md` 去掉宿主绝对路径与 `artifacts` 发布引用；
+`netrec-web/README.md` 更新静态资源说明。`tools/nura/netrec-gui`、`tools/nura/netrec-web-aarch64`、
+`tools/nura/netrec-web/build/**`、`gui/vendor|bin|build/**`、`recon/**`、`artifacts/**` 与全部截图均未同步。
+
 ---
 
 ## 3. 敏感项清理映射（逐类）
@@ -196,14 +237,19 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 | 文档示例前导零码 | `001234`（`docs/ssh-auth.md` 解释文字，与 fixture `001357` 不一致） | 统一为 `001357`（与 `test-ssh.sh` fixture 一致；非真实码） |
 | R27/R28/R30 新增测试 SSID/IP/路径 | 源 `test-runtime.sh` 的 `ImmortalWrt-2.4G/5G`；R30 控制字符测试用例 | 保持 `MyRouter-2.4G/5G`；控制字符用例使用 `EvilNet`/`Tab\tNet`/`Neighbor-2G` 等合成值，无真实 SSID/设备标识；fixtures 只含 fake 命令/stub |
 | R30 新镜像/GUI 校验和 | 最新镜像 md5/sha256、GUI 二进制 md5 | 仅作为公开构建产物标识写入文档（镜像与二进制本身不提交、不发布） |
+| R32 测试 6 位码/PSK/IP | 源 `374152`（mock/stub/probe）、`12345678`（`ui.c` 演示场景、`shell_wifi_probe.c`）、`123456`（`netrec-web` 测试/README 与 `test-ctl-v3.sh` 数值覆盖）、`192.168.2.137`（stub/probe） | `314159` / `changeme` / `314159` / `192.168.2.50`；独立 `123456` 与带引号 `"12345678"` 均 0 命中 |
+| R32 新 mock 合成值 | `HomeNet-5G`/`HomeNet-2.4G` SSID、`6d4f8a2c1e9b7d3f5a0c2e4b6d8f1a3c`（合成 md5）、`.240`/`.1`/`.50` 示例 IP | 保留（合成/示例值，非真实设备数据）；测试期望与实现一致 |
+| R32 新增测试/静态资源 | `netrec-web` 测试假日志（`supersecret123`/`hunter2`/`aa:bb:cc:dd:ee:ff`）与 `123456` PIN | PIN 改 `314159`；假日志 tokens/MAC 仅为测试输入，不写日志/不发布真实凭据 |
+| R32 新构建产物校验和 | 镜像 18,817,024 B / md5 `c5a5e36a…` / sha256 `fa737144…`；GUI 2,891,432 B / md5 `66370ae7…`；`netrec-web` 1,046,112 B / md5 `9f9d22bc…` | 仅作为公开构建产物标识写入文档/审计（镜像与二进制本身不提交、不发布） |
+| R32 文档内部引用 | 源 `docs/gui-v3.md`/`gui/README.md` 含主机路径、`recon/`、内部截图/验收 | 公开版已重写/去掉；公开 docs 中新增 R32 内容不含 `/home/fri`、`recon/` 新链接或真实 PIN/SSID |
 
 ## 4. 最终规模与文件类型
 
-- 文件数：**190**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2 + R22–R25 同步新增 40 + R29 同步新增 4 + R30 同步新增 1；docs 提交不增删文件；截至 2026-12-17 本次同步）
-- commit 数：**11**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`7db0159`、hash 回填提交、`8e01c2b`、`422291b`、R29/R30 docs 提交 HEAD）
-- 体积：**工作树约 8.4 MB**（`du -sh --exclude=.git .`；`.git` 目录约 5.7 MB，含 `.git` 合计约 14 MB；其中 `gui/src/font/*.c` 生成的字体 C 数组约 6.0 MB / 6,005,730 B，R22 字体扩容后已提交）
-- 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JSON/TSV 等）；
-  **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。新增的 45 个文件中带执行位的是 shell 脚本/fixture（文本，含 R30 5 行 fake `sync`），无二进制。
+- 文件数：**232**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2 + R22–R25 同步新增 40 + R29 同步新增 4 + R30 同步新增 1 + R32 同步新增 42；docs 提交不增删文件；截至 2026-12-19 R32 同步）
+- commit 数：**13**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`7db0159`、`ef37f59`、`8e01c2b`、`422291b`、`07b8da2`、`R32_SYNC_SHA`、R32 hash 回填提交 HEAD）
+- 体积：**工作树约 24 MB**（`du -sh --exclude=.git .`；约 23.3 MB 字节；`.git` 在 R32 提交后约 8 MB 量级，具体以实测为准；其中 `gui/src/font/*.c` 12 个字体 C 约 10.1 MB / 10,106,191 B，R32 新增 3 个字体）
+- 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JS/CSS/HTML/JSON/TSV 等）；
+  **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。新增的 42 个文件全部为文本（3 个生成字体 C、1 篇文档、1 个 shell 测试、37 个 netrec-web C/静态/测试/说明文件）；带执行位的只有 shell 脚本。
 
 ## 5. 构建前置条件（仓库不含任何第三方二进制/镜像）
 
@@ -217,16 +263,22 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
    不可复现时自行从上游下载——本仓库不附带任何 APK/内核/固件/镜像。
 2. **推荐设备备份**：stock `recovery.img`/`boot.img`（刷前基线校验、回滚）与
    `modem.img`（split 固件审计、运行时固件 staging）需从用户自己的设备导出。
-3. **GUI**：host 需要 `gcc + SDL2`；aarch64 需要 `clang + ld.lld + Alpine musl sysroot`；
+3. **GUI / Web 控制台**：host 需要 `gcc + SDL2`；aarch64 需要 `clang + ld.lld + Alpine musl sysroot`；
    `gui/tools/fetch-vendor.sh` 从上游拉取 LVGL 8.3.11、lv_font_conv、Noto CJK、
-   Material Icons、sysroot（均不入库）。生成字体已提交（见 §6，字体许可证）。
-   **本仓库不含预编译 `tools/nura/netrec-gui` 二进制**：构建镜像前需在 `gui/` 执行
-   `./build.sh aarch64` 得到 `gui/bin/netrec-gui-aarch64`（最新 R28/R30 构建约 2.02 MB：
-   2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`；R22 历史构建 2,022,496 B，md5
-   `30fe73d514b33bca7ccd7c75f18b34a6`），复制为 `tools/nura/netrec-gui`，或设置
-   `NETREC_GUI_BIN=<path>`；缺二进制时构建预检会给出可操作提示并失败。最新镜像产物
-   （17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`，源 `cc56846`）内嵌该 R28/R30
-   二进制，但镜像与二进制均不提交/不发布。
+   Material Icons、sysroot（均不入库）。生成字体 12 个已提交（见 §6，字体许可证）。
+   **本仓库不含预编译 `tools/nura/netrec-gui` 与 `tools/nura/netrec-web-aarch64` 二进制**：
+   构建镜像前需在 `gui/` 执行 `./build.sh aarch64` 得到 R32 GUI 二进制（2,891,432 B，
+   md5 `66370ae7e3b42f32d8d0750329ad0d1e`），并执行
+   `PATH="$PWD/gui/vendor/toolchain/bin:$PATH" make -C tools/nura/netrec-web TARGET=aarch64`
+   得到 `netrec-web`（约 1.0 MB；R32 未 strip 构建 1,046,112 B，md5
+   `9f9d22bc489cf8f0ba66910984f6e415`），分别复制为 `tools/nura/netrec-gui` /
+   `tools/nura/netrec-web-aarch64`，或设置 `NETREC_GUI_BIN` / `NETREC_WEB_BIN`；静态前端
+   默认 `tools/nura/netrec-web/static/`（或 `NETREC_WEB_STATIC_DIR`）。缺输入时构建预检会给出
+   可操作提示并失败。最新 R32 镜像产物（18,817,024 B，version `r32-gui-v3`，md5
+   `c5a5e36a0a942758188445a78ce13dbc`，sha256
+   `fa737144d1c7a094bf7f06015105fd798c18d7865e8c17d660121e1a349210ec`，源 `c38a527`）
+   内嵌上述两个二进制与静态资源，但镜像/二进制均不提交/不发布。历史 R28/R30 GUI 为
+   2,022,560 B / md5 `af1c4591b7f5141ee3d2b894c7c58f19`；R22 为 2,022,496 B。
 4. **刷写**：`tools/flash-recovery.sh`、`tools/recover-orig.sh`、
    `tools/remote/flash-partition.sh` 默认 dry-run，真实写入需显式 `--execute` 且要求
    原分区备份与回读校验；`tools/remote/flash-partition.sh` 的显式 `--dry-run` 等价默认，
@@ -255,20 +307,25 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
   Material Icons（Apache-2.0）生成的 C 数组，随源码提交以保证 GUI 可构建；
   许可证说明见 `gui/src/font/README.md` 与 `LICENSE`。
 - **新增测试 fixture**：均为合成/离线数据（fake sysfs、fake ssh、临时目录、示例 SSID/IP、
-  哑 md5）；不含真实设备备份、密钥或主机路径。
+  哑 md5）；不含真实设备备份、密钥或主机路径。R32 mock/测试使用合成 SSID `HomeNet-2.4G/5G`、
+  示例 IP `.240`/`.1`/`.50`、合成 md5 `6d4f8a2c1e9b7d3f5a0c2e4b6d8f1a3c` 与示例连接码
+  `314159`；`netrec-web` 测试内的假日志 token/MAC 只作为脱敏输入，不写入设备日志。
+- **R32 镜像/二进制校验和**：R32 镜像（18,817,024 B，md5 `c5a5e36a…`）、GUI（2,891,432 B，
+  md5 `66370ae7…`）与 `netrec-web`（1,046,112 B，md5 `9f9d22bc…`）仅作为公开构建产物标识
+  写入文档；镜像、二进制、实现截图与真机验收报告均不发布。
 - **许可证**：项目原创部分 MIT；第三方构建时组件各自遵循上游许可证（不随仓库分发）。
 
 ## 7. 一键复查（在仓库根目录执行）
 
 ```sh
 # 0) commit 数、作者、文件清单
-git log --oneline | wc -l          # 11
-git log --format='%h %an <%ae> %s' # 11 行，作者均为 mi6-netrec <noreply@example.com>
-git ls-files | wc -l               # 190
-du -sh --exclude=.git .            # 工作树约 8.4M
-du -sh .git                        # 约 5.7M
-git show --stat --oneline 422291b  # R30 源码同步：6 个修改 + 1 个新增 fake sync = 7 个文件
-git show --stat --oneline HEAD     # R29/R30 docs 提交：README/README.zh-CN/AUDIT/docs/gui README（7 个文件）
+git log --oneline | wc -l          # 13
+git log --format='%h %an <%ae> %s' # 13 行，作者均为 mi6-netrec <noreply@example.com>
+git ls-files | wc -l               # 232
+du -sh --exclude=.git .            # 工作树约 24M
+du -sh .git                        # 约 8M（以实测为准）
+git show --stat --oneline R32_SYNC_SHA  # R32 源码+文档同步：42 新增 + 49 修改 = 91 个文件
+git show --stat --oneline HEAD          # R32 hash 回填：README/README.zh-CN/AUDIT（3 个文件）
 
 # 1) 无二进制/镜像/备份/日志/压缩包
 find . -type f -not -path './.git/*' -exec file --brief --mime {} \; | grep -v '^text/' | wc -l   # 0
@@ -276,7 +333,7 @@ find . -type f -not -path './.git/*' \( -name '*.img' -o -name '*.log' -o -name 
       -o -name '*.mbn' -o -name '*.mdt' -o -name '*.tar.*' -o -name '*.zip' \
       -o -name '*.gz' -o -name '*.xz' -o -name '*.pub' -o -name 'authorized_keys' \
       -o -name 'known_hosts*' \) | wc -l                                          # 0
-git ls-files | grep -E '^(recon|artifacts)/|netrec-gui$|github-ssh-setup|^tools/github/|plan\.md|STATUS-20261213|r22-review-gui-shots' | wc -l   # 0
+git ls-files | grep -E '^(recon|artifacts)/|netrec-gui$|netrec-web-aarch64$|netrec-web/build/|github-ssh-setup|^tools/github/|plan\.md|STATUS-20261213|r22-review-gui-shots|gui-v3-impl-shots|phase2-|gui-v3-realdevice|r32-public-sync-notes|\.codebuddy' | wc -l   # 0
 
 # 2) 设备/主机唯一标识与凭据（全部期望 0；命令排除 AUDIT.md 自身与 .git 目录）
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '3B15AU02BWU00000|ec:d0:9f:bb:58:97|da:c2:e3:88:c3:7c|ecd09fbb5897' .
@@ -284,27 +341,37 @@ grep -rInE --exclude=AUDIT.md --exclude-dir=.git '/home/fri|/run/media/fri|/User
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ImmortalWrt' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'ssh-ed25519|BEGIN (OPENSSH|RSA) PRIVATE KEY|ghp_|github_pat_|api[_-]?key' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '8679a275645c|5e394edb17a2|93a1efaf7b2d|e0b1955b3bc2|IMEI|MEID' .
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '120375|951597|166886|363818|011266|686884|478595|096192|424266' .   # 真实 6 位码 0
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git 'id_ed25519_phone|SHA256:ZMKh|password .?netrec|密码 .?netrec|arch:8000|nura13 netrec' .
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '192\.168\.2\.(183|137|121)\b' .
 # 独立 6 位数字口令“123456”按数字边界匹配（排除 0123456789… 之类的假 hash 子串）
 grep -rInE --exclude=AUDIT.md --exclude-dir=.git '(^|[^0-9])123456([^0-9]|$)' .   # 0
+grep -rInE --exclude=AUDIT.md --exclude-dir=.git '"12345678"' .   # 0（测试 PSK 已改 changeme）
 
 # 3) 主机单测（不连手机、不碰真实 /etc/设备）
-sh tools/nura/tests/test-ssh.sh               # 17 passed, 0 skipped, 0 failed（缺 qemu/busybox 时 16 passed, 1 skipped）
+sh tools/nura/tests/test-ctl-v3.sh            # CTL V3 TESTS OK (433 passed, 0 failed)
+sh gui/tests/test-ctl-flash.sh                # CTL FLASH TESTS OK (71 passed, 0 failed)
+sh gui/tests/test-ctl-misc.sh                 # CTL MISC TESTS OK (26 passed, 0 failed)
+sh tools/nura/tests/test-ssh.sh               # 16 passed, 1 skipped, 0 failed（带镜像 busybox 时 17/17）
 sh tools/nura/tests/test-wifi.sh              # 33 passed, 0 failed（含 fake sync，不 flush 宿主机）
-sh tools/nura/tests/test-runtime.sh           # 23 passed, 0 failed（隔离会话运行；fake reboot 会影响同进程组）
-bash tools/nura/tests/test-build-script.sh    # 6 passed, 0 failed
+setsid sh -c 'sh tools/nura/tests/test-runtime.sh >/tmp/test-runtime.out 2>&1'  # 23 passed, 0 failed（脱离会话）
+bash tools/nura/tests/test-build-script.sh    # 8 passed, 0 failed
 bash tools/build-nura-recovery.sh --selftest  # SELFTEST RESULT: 12 passed, 0 failed
 bash tools/remote/selftest.sh                 # 总用例 72：PASS=72 FAIL=0
 bash tools/remote/test-ssh-parallel.sh        # 13 passed, 0 failed
 bash tools/remote/test/test-flash-recovery-parse.sh   # 9/9 PASS, RESULT: OK
-bash tools/nura/selftest-host.sh --image <built image>  # 49 passed, 0 failed（需已构建镜像；公开仓库不含镜像）
+bash tools/nura/selftest-host.sh --image <built image>  # 53 passed, 0 failed（需已构建镜像；公开仓库不含镜像）
+
+# Web 控制台（host 构建 + 测试；测试后清理 build/）
+make -C tools/nura/netrec-web TARGET=host
+sh tools/nura/netrec-web/tests/test-web.sh    # netrec-web tests: 352 passed, 0 failed
+make -C tools/nura/netrec-web clean
 
 # GUI 测试（需先 gui/tools/fetch-vendor.sh + gcc/SDL2；在 gui/ 下执行）
 ./build.sh test                               # 37 tests, 37 passed
-./build.sh probe                              # PROBE OK, 30 PASS / 0 FAIL
-./build.sh shell-probe                        # 226 项全 PASS（11 fixtures + 26 + 71 + 24 + 94）
-./build.sh ctl-test                           # 11/11 fixtures + 26 + 71
+./build.sh probe                              # PROBE OK, 171 PASS / 0 FAIL（575 触控目标 0 违规）
+./build.sh shell-probe                        # 293 PASS/ok / 0 FAIL（shell_wifi_probe + shell_flash_probe）
+./build.sh ctl-test                           # ctl misc 26 + ctl flash 71 (+ fixture check)
 
 # 语法：bash -n / sh -n 与 py_compile（清单同源仓库 R23/R24 闸门）
 #   build-nura-recovery.sh --selftest 覆盖 12 个镜像内 sh 脚本；
@@ -339,10 +406,19 @@ git status --short                 # 期望空
   设备 IP、序列号/MAC、密钥形状、真实校验和与示例口令，结果见 §2.3/§3；`recon/`
   （含 `r30-fixes-report.md`、`full-code-review-20261217.md`）与 `artifacts/`、GUI 二进制
   均未发布。同步后全树敏感 grep 0 命中、静态检查通过。
-- **已知限制**：公开仓库不含构建镜像与 `tools/nura/netrec-gui` 二进制，`selftest-host.sh`
-  需要用户自己构建的镜像；`docs/` 历史笔记仍会提到 `recon/`/`artifacts/` 路径；R30 遗留
-  P2-1（GUI `state=rebooting`/无 host C 单测，未改 GUI）、P2-7（`|` 转义需 GUI 对称解析）、
-  `netrec_misc_dev` fallback 仅 4 MiB 校验、WPA3 未经真机 AP 验证（experimental）。
+- **R32 同步审计**：源 `c38a527` 的 GUI v3/R32 变更按文件核对后同步；42 个新文件与 40 个修改
+  的代码/脚本逐个检查真实 SSID、主机路径、设备 IP、序列号/MAC、密钥形状、真实校验和、真实
+  6 位码与示例口令，结果见 §2.4/§3；`recon/`（含 `r32-public-sync-notes.md`、
+  `gui-v3-realdevice-20261219.md`、`phase2-*.md`、`gui-v3-impl-shots/`）、`artifacts/`、GUI/Web
+  二进制、`netrec-web/build/` 均未发布。同步后全树敏感 grep 0 命中、host 测试与静态语法检查
+  通过（GUI host 完整构建需 `fetch-vendor.sh`，公开仓库不含 vendor；相关结果已在源环境验证并
+  在文档标注）。
+- **已知限制**：公开仓库不含构建镜像与 `tools/nura/netrec-gui` / `tools/nura/netrec-web-aarch64`
+  二进制，`selftest-host.sh` 需要用户自己构建的镜像；`docs/` 历史笔记仍会提到 `recon/`/`artifacts/`
+  路径；R32 Web 控制台为局域网明文 HTTP（无 TLS/Keep-Alive/chunked 上传），`/images` 4 GiB tmpfs
+  且上传上限 4 GiB，完整 5 GiB raw system 镜像不能经 Web/RAM 暂存后刷写；真机 R32 只实际写入
+  recovery，boot/system 验证门控/试运行/取消/互斥；R30 遗留 `netrec_misc_dev` fallback 仅 4 MiB
+  校验、WPA3 未经真机 AP 验证（experimental）；GUI `|` 行协议转义仍为已知限制。
 
 ---
 
@@ -368,6 +444,17 @@ R29/R30 docs commit (HEAD). Current state: **190 files / 11 commits total**. Aft
 
 R27/R28/R30 后续（2026-12-17）：源仓库 `30de8bf`（R27）、`74ee457`（R28）与
 `d587983`/`cc56846`（R30）已同步至公开仓库 `8e01c2b`、`422291b` 及 R29/R30 docs 提交
-（HEAD）；host 计数更新为 `test-wifi.sh` 33/33、`test-runtime.sh` 23/23，新增 fake `sync`
+`07b8da2`；host 计数更新为 `test-wifi.sh` 33/33、`test-runtime.sh` 23/23，新增 fake `sync`
 fixture；最新镜像（17,960,960 B，md5 `8d84dabb…`，内嵌 GUI `af1c4591…`）与真机验证结果
 记录在 README/docs，镜像与二进制不发布。
+
+R32 GUI v3 后续（2026-12-19）：源仓库 `c38a527`（阶段 2：设备端 LVGL GUI 重写、`netrec-web`
+Web 控制台、ctl v3/共享锁、init `/images` 4 GiB tmpfs + NTP、sysfs `PARTNAME` 动态分区解析、
+构建/测试/文档）已同步至公开仓库源码+文档提交 **`R32_SYNC_SHA`**（42 新文件 + 49 修改文件），
+其后一个仅回填该 SHA/体积数字的提交为 HEAD。公开仓库当前规模：**232 个文件 / 13 个 commit**；
+host 计数：ctl-v3 433、ctl-flash 71、ctl-misc 26、wifi 33、ssh 16+1 skip（17/17 with
+busybox）、runtime 23（隔离）、build-script 8、netrec-web 352；GUI（源环境）launcher 37、
+probe 171 PASS / 575 目标 0 违规、shell-probe 293、ctl-test 26+71；R32 镜像 18,817,024 B /
+md5 `c5a5e36a0a942758188445a78ce13dbc` / version `r32-gui-v3`、GUI `66370ae7…`、
+`netrec-web` `9f9d22bc…`，镜像/二进制/截图/recon 均不发布；`selftest-host.sh` 53/53、
+`verify-recovery.sh --skip-device` PASS=14 FAIL=0 SKIP=1。§7 命令与敏感项 grep 已实跑通过。

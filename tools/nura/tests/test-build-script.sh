@@ -157,12 +157,25 @@ SH
     cp "$BUILD" "$FIXT/repo/tools/build-nura-recovery.sh"
     cp "$REPO_DIR/tools/bootimg.py" "$FIXT/repo/tools/bootimg.py"
     tar -C "$REPO_DIR/tools" -cf - \
-        --exclude='nura/netrec-gui' --exclude='nura/tests' --exclude='nura/__pycache__' \
+        --exclude='nura/netrec-gui' --exclude='nura/netrec-web-aarch64' \
+        --exclude='nura/tests' --exclude='nura/__pycache__' \
         nura | tar -C "$FIXT/repo/tools" -xf -
     [ ! -e "$FIXT/repo/tools/nura/netrec-gui" ] || {
         echo "fixture setup: netrec-gui unexpectedly copied" >&2; return 1; }
+    [ ! -e "$FIXT/repo/tools/nura/netrec-web-aarch64" ] || {
+        echo "fixture setup: netrec-web-aarch64 unexpectedly copied" >&2; return 1; }
     printf '#!/bin/sh\necho fake-gui\n' >"$FIXT/fake-gui"
     chmod +x "$FIXT/fake-gui"
+    # public-export fixture: no netrec-web binary in repo; package C static
+    # assets are present in the real repo, but create deterministic fixtures
+    # here so this test also works from partial checkouts.
+    printf '#!/bin/sh\necho fake-netrec-web\n' >"$FIXT/fake-web"
+    chmod +x "$FIXT/fake-web"
+    mkdir -p "$FIXT/repo/tools/nura/netrec-web/static/assets"
+    printf '<!doctype html><title>fixture</title>\n' \
+        >"$FIXT/repo/tools/nura/netrec-web/static/index.html"
+    printf '/* fixture */\n' \
+        >"$FIXT/repo/tools/nura/netrec-web/static/assets/app.js"
     return 0
 }
 
@@ -171,9 +184,11 @@ run_fixture_build() { # $1 tag  $2 gui mode (override|unset)  rest = build args
     _rf_gui=$2
     shift 2
     local -a _rf_env=(env -u WORK -u CACHE -u SRC -u OUT -u PUBKEY
-        -u SSH_KEY_HOME -u SSH_KEY_CACHE
+        -u SSH_KEY_HOME -u SSH_KEY_CACHE -u NETREC_WEB_BIN -u NETREC_WEB_STATIC_DIR
         PATH="$FIXT/fakebin:$BASEPATH" HOME="$FIXT/emptyhome"
-        FAKE_APK_DIR="$FIXT/apks" FAKE_CURL_LOG="$CASE/curl-$_rf_tag.log")
+        FAKE_APK_DIR="$FIXT/apks" FAKE_CURL_LOG="$CASE/curl-$_rf_tag.log"
+        NETREC_WEB_BIN="$FIXT/fake-web"
+        NETREC_WEB_STATIC_DIR="$FIXT/repo/tools/nura/netrec-web/static")
     if [ "$_rf_gui" = "override" ]; then
         _rf_env+=(NETREC_GUI_BIN="$FIXT/fake-gui")
     else
@@ -196,6 +211,7 @@ case_help() {
     assert_has usage_src "$_h" "--src DIR" || return 1
     assert_has usage_selftest "$_h" "--selftest" || return 1
     assert_has usage_gui "$_h" "NETREC_GUI_BIN" || return 1
+    assert_has usage_web "$_h" "NETREC_WEB_BIN" || return 1
     assert_has usage_work "$_h" "Defaults: --work defaults to <src>/r13/build" || return 1
     assert_not_has usage_code_leak "$_h" "set -euo pipefail" || return 1
 }
@@ -210,6 +226,7 @@ case_selftest() {
     assert_has keyless "$_o" "SELFTEST PASS  keyless: empty 0600 authorized_keys" || return 1
     assert_has git_nogit "$_o" "SELFTEST PASS  git absent: rev=unknown, dirty=0" || return 1
     assert_has json_nogit "$_o" "SELFTEST PASS  report JSON: no-git rev=unknown dirty=0" || return 1
+    assert_has json_web "$_o" "gui/web/sshd metadata" || return 1
     assert_has json_bad_dirty "$_o" "SELFTEST PASS  report JSON: non-numeric GIT_DIRTY tolerated" || return 1
     assert_has syntax_reject "$_o" "SELFTEST PASS  syntax gate rejects a broken script" || return 1
 }
@@ -232,6 +249,26 @@ case_missing_gui() {
     assert_no_file no_curl_log "$CASE/curl-miss.log" || return 1
 }
 
+case_missing_web() {
+    mkdir -p "$CASE/nosrc"
+    env -u WORK -u CACHE -u SRC -u OUT -u PUBKEY -u SSH_KEY_HOME -u SSH_KEY_CACHE \
+        -u NETREC_WEB_BIN -u NETREC_WEB_STATIC_DIR \
+        PATH="$FIXT/fakebin:$BASEPATH" HOME="$FIXT/emptyhome" \
+        NETREC_GUI_BIN="$FIXT/fake-gui" \
+        bash "$FIXT/repo/tools/build-nura-recovery.sh" --src "$CASE/nosrc" --out "$CASE/out" \
+        >"$CASE/missw.out" 2>"$CASE/missw.err"
+    _rc=$?
+    assert_ne missw_rc "$_rc" 0 || return 1
+    _err=$(cat "$CASE/missw.err")
+    assert_has web_missing "$_err" "web console binary missing or not executable" || return 1
+    assert_has web_hint_build "$_err" "NETREC_WEB_BIN=<path>" || return 1
+    assert_has web_hint_make "$_err" "make -C tools/nura/netrec-web TARGET=aarch64" || return 1
+    assert_not_has web_no_step1 "$_err" "== step 1/10" || return 1
+    _out=$(cat "$CASE/missw.out")
+    assert_not_has web_stdout_clean "$_out" "[build]" || return 1
+    assert_no_file web_no_curl_log "$CASE/curl-missw.log" || return 1
+}
+
 case_cold_cache_src() {
     rm -rf "$CASE/src" "$CASE/out"
     run_fixture_build cold override --src "$CASE/src" --out "$CASE/out"
@@ -239,6 +276,8 @@ case_cold_cache_src() {
     assert_ne cold_rc "$_rc" 0 || return 1
     _err=$(cat "$CASE/cold.err")
     assert_has gui_override "$_err" "gui   = $FIXT/fake-gui (NETREC_GUI_BIN)" || return 1
+    assert_has web_override "$_err" "web   = $FIXT/fake-web (NETREC_WEB_BIN)" || return 1
+    assert_has webui_derived "$_err" "webui = $FIXT/repo/tools/nura/netrec-web/static" || return 1
     assert_has work_derived "$_err" "work  = $CASE/src/r13/build" || return 1
     assert_has cache_derived "$_err" "cache = $CASE/src/r13/cache" || return 1
     assert_has step1 "$_err" "== step 1/10" || return 1
@@ -281,10 +320,20 @@ case_work_cache_override() {
     assert_eq ovr_curl_count "$(wc -l <"$CASE/curl-ovr.log" | tr -d ' ')" 4 || return 1
 }
 
+case_init_web_wiring() {
+    _i=$(cat "$REPO_DIR/tools/nura/init")
+    assert_has web_start "$_i" "/usr/bin/netrec-web --port 8080" || return 1
+    assert_has web_root "$_i" "/usr/share/netrec-web" || return 1
+    assert_has web_super "$_i" "web console gone, restarting" || return 1
+}
+
 case_static_gates_wiring() {
     _b=$(cat "$BUILD")
     assert_has p14_msg_stderr "$_b" "printf '\\033[1;34m[build]\\033[0m %s\\n' \"\$*\" >&2" || return 1
     assert_has p15_preflight "$_b" "touch GUI binary missing or not executable" || return 1
+    assert_has p15b_web_preflight "$_b" "web console binary missing or not executable" || return 1
+    assert_has p15b_web_install "$_b" "install -D -m 0755 \"\$WEB_BIN\" \"\$ROOT/usr/bin/netrec-web\"" || return 1
+    assert_has p15b_web_static_gate "$_b" "web console static index missing" || return 1
     assert_has p16_install_fn "$_b" "install_authorized_keys" || return 1
     assert_has p17_git_fn "$_b" "git_dirty_count_safe" || return 1
     assert_not_has p17_old_pipefail "$_b" 'GIT_DIRTY=$(git -C "$REPO_DIR" status --porcelain 2>/dev/null | wc -l || echo "?")' || return 1
@@ -308,8 +357,10 @@ fi
 t "P2 --help: clean usage with --src/--selftest/NETREC_GUI_BIN" case_help
 t "P1-6/7 + P2 --selftest: keyless keys, no-git git info, report JSON, syntax gate" case_selftest
 t "P1-5 missing GUI binary -> actionable preflight failure (no downloads)" case_missing_gui
+t "web console: missing netrec-web binary -> actionable preflight failure (no downloads)" case_missing_web
 t "P1-4/P1-5/P2 cold-cache fixture build: clean capture, NETREC_GUI_BIN, --src moves WORK/CACHE" case_cold_cache_src
 t "P2 explicit --work/--cache still override --src-derived defaults" case_work_cache_override
+t "init: netrec-web starts on :8080 and is supervised" case_init_web_wiring
 t "static wiring: stderr progress, preflight, git helper, sh -n + py_compile gates" case_static_gates_wiring
 
 echo

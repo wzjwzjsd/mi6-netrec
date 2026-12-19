@@ -93,17 +93,23 @@ for size in 24 28; do
     gen "ui_font_cjk_${size}" --font "$REG" --size "$size" \
         --range "0x20-0x7e" --symbols "$SYMBOLS"
 done
-for size in 28 32 56; do
+for size in 28 32 40; do
     gen "ui_font_cjk_bold_${size}" --font "$BOLD" --size "$size" \
         --range "0x20-0x7e" --symbols "$SYMBOLS"
 done
+gen "ui_font_cjk_bold_56" --font "$BOLD" --size 56 \
+    --range "0x20-0x7e" --symbols "$SYMBOLS"
 
-# ---- big numeric font (progress percentage) -------------------------------
+# ---- big numeric fonts (progress percentage / connection code) ------------
 gen "ui_font_num_96" --font "$REG" --size 96 \
+    --range "0x20" --range "0x25" --range "0x2e" --range "0x30-0x39" \
+    --range "0x3a"
+gen "ui_font_num_128" --font "$BOLD" --size 128 \
     --range "0x20" --range "0x25" --range "0x2e" --range "0x30-0x39" \
     --range "0x3a"
 
 # ---- Material icon fonts --------------------------------------------------
+gen "ui_font_icon_32" --font "$ICON_FONT" --size 32 $ICON_RANGES
 gen "ui_font_icon_48" --font "$ICON_FONT" --size 48 $ICON_RANGES
 gen "ui_font_icon_96" --font "$ICON_FONT" --size 96 $ICON_RANGES_HERO
 

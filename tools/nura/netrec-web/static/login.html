@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="login-app">
+  <aside class="brand-panel">
+    <div class="brand-top">
+      <svg width="26" height="26" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+        <rect x="8" y="8" width="14" height="14"/><rect x="26" y="8" width="14" height="14"/>
+        <rect x="8" y="26" width="14" height="14"/><rect x="26" y="26" width="14" height="14" fill="currentColor"/>
+      </svg>
+      <div>Nura Recovery<small>RECOVERY CONSOLE</small></div>
+    </div>
+    <div class="brand-hero">
+      <h1><span data-i18n="login.brand_title">网络恢复管理控制台</span><small data-i18n="login.brand_sub">RECOVERY WEB CONSOLE</small></h1>
+    </div>
+    <div class="brand-facts">
+      <div class="fact"><b data-i18n="login.fact_addr">设备地址</b><span class="mono" id="factAddr">—</span></div>
+      <div class="fact"><b data-i18n="login.fact_net">网络</b><span data-i18n="login.fact_net_val">请查看设备屏幕</span></div>
+      <div class="fact"><b data-i18n="login.fact_code">连接码</b><span data-i18n="login.fact_code_val">设备屏幕首页显示</span></div>
+    </div>
+  </aside>
+
+  <main class="login-panel">
+    <div class="login-tools">
+      <button type="button" class="pill" id="langBtn" title="切换语言"><span data-lang-label>EN</span></button>
+      <button type="button" class="iconbtn" id="themeBtn" title="切换深/浅色" aria-label="切换深/浅色">
+        <svg width="20" height="20" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <circle cx="24" cy="24" r="9"/><path d="M24 4v7M24 37v7M4 24h7M37 24h7M10 10l5 5M33 33l5 5M38 10l-5 5M15 33l-5 5"/>
+        </svg>
+      </button>
+    </div>
+
+    <section class="login-card">
+      <div class="kicker" data-i18n="login.kicker">登录 · SIGN IN</div>
+      <h2 data-i18n="login.heading">输入 6 位连接码</h2>
+
+      <div class="pin-label">
+        <span data-i18n="login.pin_label">连接码 · CONNECTION CODE</span>
+        <button type="button" class="infobtn" id="helpBtn" title="连接码说明" aria-label="连接码说明">i</button>
+        <span class="en" data-i18n="login.pin_digits">6 位数字</span>
+      </div>
+      <div class="pin-row" id="pinRow" role="group" aria-label="6 位连接码"></div>
+
+      <div class="pin-error" id="loginErr" role="alert">
+        <svg width="18" height="18" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" aria-hidden="true">
+          <circle cx="24" cy="24" r="18"/><path d="M24 14v12M24 34v2"/>
+        </svg>
+        <span id="loginErrText"></span>
+      </div>
+
+      <button type="button" class="login-btn" id="loginBtn">
+        <span id="loginBtnLabel" data-i18n="login.submit">登录 Web 管理端</span>
+        <svg width="18" height="18" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <path d="M10 24h28M28 14l10 10-10 10"/>
+        </svg>
+      </button>
+
+      <div class="login-note">
+        <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <path d="M24 6L4 42h40z"/><path d="M24 18v12M24 36v2"/>
+        </svg>
+        <span data-i18n="common.http_note">Web 通过局域网 HTTP 明文传输（无 HTTPS），请仅在可信的本地网络中使用。</span>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/login.js"></script>
+</body>
+</html>

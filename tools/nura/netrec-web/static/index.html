@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>概览 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content" id="content">
+      <div class="page dash">
+        <div class="page-head">
+          <h1><span data-i18n="dash.title">设备概览</span><small data-i18n="dash.title_en">DEVICE OVERVIEW</small></h1>
+          <button type="button" class="btn btn-accent" id="goFlashBtn" data-i18n="dash.go_flash">去刷写</button>
+          <button type="button" class="btn" id="goBackupBtn" data-i18n="dash.go_backup">去备份</button>
+        </div>
+
+        <section class="row1">
+          <div class="card conn-card">
+            <div class="conn-col">
+              <div class="col-label" data-i18n="dash.net_label">当前网络 · NETWORK</div>
+              <div class="big-ssid" id="connSsid">—</div>
+              <dl class="kv">
+                <dt data-i18n="dash.signal">信号</dt><dd id="connSignal">—</dd>
+                <dt data-i18n="dash.ip">IP</dt><dd id="connIp" class="mono">—</dd>
+                <dt data-i18n="dash.gw">网关</dt><dd id="connGw" class="mono">—</dd>
+              </dl>
+            </div>
+            <div class="conn-col">
+              <div class="col-label" data-i18n="dash.ssh_web">SSH · WEB</div>
+              <div class="ssh-line mono" id="connSsh">—</div>
+              <a class="url-line mono" id="connWeb" href="#" target="_blank" rel="noopener">—</a>
+              <div class="small-line" id="connPorts"></div>
+            </div>
+            <div class="conn-col">
+              <div class="col-label" data-i18n="dash.code_label">连接码 · SSH 密码 / Web PIN</div>
+              <div class="code-screen-box">
+                <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                  <rect x="8" y="16" width="32" height="24"/><path d="M16 16v-4a8 8 0 0116 0v4M24 26v6"/>
+                </svg>
+                <span data-i18n="dash.code_screen">连接码请查看设备屏幕</span>
+              </div>
+              <div class="code-hint" data-i18n="dash.code_hint">设备屏幕首页显示 · 重启或换 Wi-Fi 后更新</div>
+            </div>
+          </div>
+
+          <div class="card lock-card state-idle" id="lockCard">
+            <div class="lock-head">
+              <h3 data-i18n="lock.card_title">操作状态</h3>
+              <button type="button" class="infobtn" id="lockHelpBtn" title="操作状态说明" aria-label="操作状态说明">i</button>
+              <span class="tag ok" id="lockTag" data-i18n="lock.idle">空闲</span>
+            </div>
+            <p id="lockDesc" data-i18n="lock.desc">同一时间只能进行一项操作；一端开始后，另一端会暂时不能操作并等待完成。</p>
+            <div class="lock-note" id="lockNote"></div>
+            <div class="lock-demo">
+              <button type="button" class="btn" id="lockFlashBtn" data-i18n="dash.btn_flash">刷写</button>
+              <button type="button" class="btn" id="lockNetBtn" data-i18n="dash.btn_network">切网</button>
+              <button type="button" class="btn" id="lockRebootBtn" data-i18n="dash.btn_reboot">重启</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="row2">
+          <div class="card stat-wrap">
+            <div class="sec-title"><span data-i18n="dash.status_title">状态瓦片</span><span class="sub" data-i18n="dash.status_en">STATUS</span></div>
+            <div class="tiles">
+              <div class="tile">
+                <div class="tl">
+                  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                    <path d="M6 18c10-9 26-9 36 0M12 26c7-6 17-6 24 0M19 34c3-2 7-2 10 0"/>
+                  </svg>
+                  <span data-i18n="dash.tile_wifi">Wi-Fi</span>
+                </div>
+                <div class="tv" id="tileWifiMain">—</div>
+                <div class="ts" id="tileWifiSub"></div>
+              </div>
+              <div class="tile">
+                <div class="tl">
+                  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                    <rect x="7" y="10" width="34" height="12"/><rect x="7" y="28" width="34" height="12"/>
+                  </svg>
+                  <span data-i18n="dash.tile_storage">存储 · /cache</span>
+                </div>
+                <div class="tv" id="tileStorageMain">—</div>
+                <div class="ts" id="tileStorageSub"></div>
+              </div>
+              <div class="tile">
+                <div class="tl">
+                  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                    <path d="M24 6v22M15 19l9 9 9-9M8 34v7h32v-7"/>
+                  </svg>
+                  <span data-i18n="dash.tile_images">镜像 / 备份</span>
+                </div>
+                <div class="tv" id="tileImgMain">—</div>
+                <div class="ts" id="tileImgSub" data-i18n="dash.saved_device"></div>
+              </div>
+              <div class="tile">
+                <div class="tl">
+                  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+                    <rect x="6" y="9" width="36" height="12"/><rect x="6" y="27" width="36" height="12"/>
+                  </svg>
+                  <span data-i18n="dash.tile_services">服务</span>
+                </div>
+                <div class="tv" id="tileSvcMain">—</div>
+                <div class="ts" id="tileSvcSub"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card task-card">
+            <div class="sec-title"><span data-i18n="dash.recent_title">最近操作</span><span class="sub" data-i18n="dash.recent_en">RECENT OPERATIONS</span></div>
+            <div id="recentList" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:auto"></div>
+          </div>
+        </section>
+
+        <section class="row3">
+          <div class="card mini-card">
+            <div class="mini-head"><h3 data-i18n="dash.images_title">镜像</h3><span class="cnt" id="imgCount">—</span></div>
+            <div id="imgRows" style="flex:1;min-height:0;overflow:hidden"></div>
+            <div style="margin-top:auto;display:flex;gap:8px">
+              <button type="button" class="btn btn-accent" style="flex:1" id="manageImagesBtn" data-i18n="dash.manage_images">管理镜像</button>
+            </div>
+          </div>
+          <div class="card mini-card">
+            <div class="mini-head"><h3 data-i18n="dash.backups_title">备份</h3><span class="cnt" id="bkCount">—</span></div>
+            <div id="bkRows" style="flex:1;min-height:0;overflow:hidden"></div>
+            <div style="margin-top:auto;display:flex;gap:8px">
+              <button type="button" class="btn btn-accent" style="flex:1" id="manageBackupsBtn" data-i18n="dash.manage_backups">管理备份</button>
+            </div>
+          </div>
+          <div class="card danger-card">
+            <h3 data-i18n="dash.reboot_title">重启与系统</h3>
+            <div class="actions">
+              <button type="button" class="btn btn-danger-out" id="dashRebootBtn" data-i18n="dash.reboot_btn">重启回 Android</button>
+              <button type="button" class="btn" id="dashSettingsBtn" data-i18n="dash.settings_btn">设置</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/dashboard.js"></script>
+</body>
+</html>

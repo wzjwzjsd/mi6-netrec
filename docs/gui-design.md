@@ -1,3 +1,5 @@
+> **R32 更新**：本文件主体保留 R14–R30 的旧版（Android 10 风格 5-tab）GUI 设计/修复记录，供历史溯源；GUI v3 的页面/交互/构建/测试与 Web 控制台见 [docs/gui-v3.md](gui-v3.md)，设备端页面细节见 [gui/README.md](../gui/README.md)。
+
 # GUI 设计：小米 6（sagit）网络 recovery 触屏界面（R14）
 
 > 任务 task-15 · 作者 r14-touch-gui · 2026-12-13
@@ -1003,3 +1005,36 @@ R28 把 recovery 的 Wi-Fi 换网改为「保存 profile + 重启 recovery」后
 - **剩余限制（R30 公开记录）**：P2-1 GUI `reboot=1` 设备端短暂状态 / 无 `wifi_job_finish`
   host C 单测（R30 未改 GUI 源码/二进制，仍用 `state=connecting` + `reboot=1`）；P2-7 行
   协议 `|` 转义需 GUI 解析侧对称修改；WPA3 未经真机 AP 验证（experimental）。
+
+## R32 变更（2026-12-19）：GUI v3 重写 + Web 控制台
+
+GUI v3（R32 阶段 2）把设备端 GUI 按新信息架构重写为 **Win10/8.1 扁平 Metro** 风格，并新增 PC
+Web 控制台；完整规格、API、构建与测试见 [docs/gui-v3.md](gui-v3.md)。
+
+- **信息架构**：首页（连接电脑主卡 + 状态瓦片 + 4 个任务磁贴 + 重启 Android）+
+  4 个二级页：连接与传输 / 镜像与刷写 / 备份与恢复 / 系统与设置；无底部 5-tab 导航、无 ADB 入口、
+  界面不显示固定机型名。
+- **视觉与触控**：1080×1920 固定一屏；深色默认/浅色可切、中文默认/English 可切；所有可点击
+  控件 ≥ 88×88 px——`./build.sh probe` 遍历 37 个 mock 场景共 **575** 个可交互对象，**0 个小于
+  88×88**（171 PASS / 0 FAIL）。
+- **后端与协议**：`backend_shell.c` 异步调用 ctl v3（镜像/刷写/备份/恢复/日志/偏好/Wi-Fi/重启/
+  操作锁），以 ctl 状态文件为准不自行推断成功；`backend_mock.c` 覆盖全部页面/弹窗演示态。
+  真实分区容量来自 ctl `status` 的 `part_{boot,recovery,system}_{dev,size}`（真机 64 MB / 64 MB /
+  5 GB；mock 设计值 64 MB / 64 MB / 3.0 GB）。
+- **安全交互**：目标仅 boot/recovery/system；正式刷写/恢复二次确认，system 还需勾选风险 + 长按
+  2 秒；写入后回读 md5 校验；system 备份仅直接保存到电脑（stream-only）；boot/recovery 写前默认
+  快照；boot/recovery 镜像校验 bootimg 头。
+- **双端锁**：GUI 与 Web 共用 ctl 操作锁（`lock.d`/`lock.info`）；锁忙时 GUI 顶栏状态胶囊在任意
+  页面显示占用方/提示，Web 进入锁定视图并禁用冲突操作。
+- **Web 控制台**：`tools/nura/netrec-web/`（C11/POSIX，8080，同源静态页 + HTTP API，HttpOnly
+  会话 cookie，PIN = 每启动随机连接码）；1440×900 布局、1024×768 可用；深色/浅色、中文/English；
+  日志/诊断页只读脱敏日志。
+- **构建/测试**：GUI 新增 3 个字体 C（CJK Bold 40、数字 128、图标 32）并重建其余子集；
+  `./build.sh test` 37/37、`probe` 171 PASS（575 目标 0 违规）、`shell-probe` 293 PASS/ok、
+  `ctl-test` 26+71；`tools/nura/netrec-web/tests/test-web.sh` 352 passed；ctl host 套件
+  `test-ctl-v3.sh` 433、`test-ctl-flash.sh` 71、`test-ctl-misc.sh` 26、`test-wifi.sh` 33、
+  `test-runtime.sh` 23、`test-build-script.sh` 8、`test-ssh.sh` 16+1 skip；`selftest-host.sh`
+  53/53、`verify-recovery.sh --skip-device` PASS=14 WARN=0 FAIL=0 SKIP=1。
+- **历史记录**：上方 R14–R30 旧版设计、R20/R21 显示修复、R22 审阅修复、R28/R30 重启式 Wi-Fi
+  连接与 launcher 修复等章节保留；R32 未改变 R30 的 Wi-Fi 铁律（Web 端切网/断开先显示“正在重启
+  设备…”遮罩再发请求，恢复后自动跳登录页）。实现截图、镜像与 aarch64 二进制不随公开仓库发布。

@@ -20,7 +20,6 @@
 #define ICON_CHEVRON        "J"  /* chevron_right U+E5CC */
 #define ICON_REFRESH        "K"  /* refresh U+E5D5 */
 #define ICON_TERMINAL       "L"  /* terminal U+EB8E */
-#define ICON_ADB            "M"  /* adb U+E60E */
 #define ICON_MEMORY         "N"  /* memory U+E322 */
 #define ICON_PHONE          "O"  /* phone_android U+E324 */
 #define ICON_SAVE           "P"  /* save U+E161 */
@@ -32,8 +31,14 @@
 #define ICON_RESTART        "b"  /* restart_alt U+F053 */
 #define ICON_BACKUP         "c"  /* backup U+E864 */
 #define ICON_FOLDER         "d"  /* folder U+E2C7 */
+#define ICON_LIGHT_MODE     "e"  /* light_mode U+E518 */
+#define ICON_SECURITY       "f"  /* security U+E32A */
+#define ICON_FILE_UPLOAD    "g"  /* file_upload U+E2C6 */
 #define ICON_UNCHECKED      "h"  /* radio_button_unchecked U+E836 */
+#define ICON_DARK_MODE      "i"  /* dark_mode U+E51C */
 #define ICON_CLOSE          "j"  /* close U+E5CD */
+#define ICON_SCHEDULE       "k"  /* schedule U+E8B5 */
+#define ICON_COMPUTER       "l"  /* computer U+E30C */
 #define ICON_BACK           "q"  /* arrow_back U+E5C4 */
 #define ICON_CHECK          "s"  /* check U+E5CA */
 #define ICON_SYNC           "t"  /* sync U+E627 */

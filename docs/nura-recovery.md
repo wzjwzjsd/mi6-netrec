@@ -3,7 +3,7 @@
 > 任务 task-14 · 作者 r13-nura-image · 2026-12-13 · 证据簿：`recon/r13-notes.md`
 > 方法：**纯主机侧**（下载/解包 apk、读内核源码、装配 initramfs、拼 bootimg、静态校验）；**未操作手机**。
 > 标记：✅ 已证实（有源码/命令输出）· 🟡 待真机 · ❌ 证伪/否定
-> 快照说明：本文主体是 R13 镜像（19,271,680 B，含触屏 GUI）的记录；后续 R14/R18 更新了 GUI，R20 起为 firmware-free 构建（约 17.1 MiB）。**最新构建（R30，2026-12-17）为 17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`**（见 §0、§13）；看门狗超时已于 R23/R25 统一为 `NETREC_TIMEOUT=240`，R27/R28/R30 另加 `/init` 非破坏性监督（60 s 只 reassociate / 180 s 回 Android）与坏 profile `.bad` + BCB 重启恢复。
+> 快照说明：本文主体是 R13 镜像（19,271,680 B，含触屏 GUI）的记录；后续 R14/R18 更新了 GUI，R20 起为 firmware-free 构建（约 17.1 MiB）。**最新构建（R32，2026-12-19）为 18,817,024 B，md5 `c5a5e36a0a942758188445a78ce13dbc`，version `r32-gui-v3`**（见 §0、§14）；R30 构建为 17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`（见 §13）。看门狗超时已于 R23/R25 统一为 `NETREC_TIMEOUT=240`，R27/R28/R30 另加 `/init` 非破坏性监督（60 s 只 reassociate / 180 s 回 Android）与坏 profile `.bad` + BCB 重启恢复；R32 新增 GUI v3 / Web 控制台、`/images` 4 GiB tmpfs 与 NTP 时间同步。
 
 ---
 
@@ -22,6 +22,7 @@
 | **构建** | `mi6-netrec/tools/build-nura-recovery.sh`（输入 r12-src 缓存；热缓存 ~25 s，冷启动 ~2 min 需网络装 Alpine 包） |
 | **真机首测** | 见 §5 检查单（刷入命令由 lead 用现有 `tools/flash-recovery.sh`） |
 | **最新构建（R30）** | **17,960,960 B（17.13 MiB）**，md5 **`8d84dabb7c0789837a1e0135907b5e08`**，sha256 `6d096bddd0271216fc96e1ca69120f61be2f59c517850a384b4f5f2b78018c68`；2026-12-17 由源仓库 `cc56846` 构建并已真机刷入（recovery）。内嵌 R28/R30 GUI 二进制（**2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`**，含 `reboot=1`/`state=connecting` 处理；R22 历史二进制 2,022,496 B / md5 `30fe73d514b33bca7ccd7c75f18b34a6`）。公开仓库不发布镜像（详见 §13） |
+| **最新构建（R32，2026-12-19）** | **18,817,024 B（17.95 MiB）**，version **`r32-gui-v3`**，md5 **`c5a5e36a0a942758188445a78ce13dbc`**，sha256 `fa737144d1c7a094bf7f06015105fd798c18d7865e8c17d660121e1a349210ec`；内嵌 GUI `2,891,432 B`（md5 `66370ae7e3b42f32d8d0750329ad0d1e`）、`netrec-web` `1,046,112 B`（md5 `9f9d22bc489cf8f0ba66910984f6e415`）、静态资源 20 文件 `415,692 B`、`netrec-ctl.sh` md5 `4f0aee86ccf58a0d168e402a94419546`；host `selftest-host.sh` **53/53**、`verify-recovery.sh --skip-device` **PASS=14 WARN=0 FAIL=0 SKIP=1**；已真机验收。公开仓库不发布镜像/二进制（详见 §14） |
 
 ---
 
@@ -284,7 +285,7 @@ cd $HOME/mi6-netrec
 - 常用选项：`--pubkey FILE`（可选，替换 authorized_keys）、`--modem-img FILE`（额外跑 stock 固件 split audit 并写报告）、`--rebuild-rootfs`（丢弃缓存重装 Alpine）、`--no-reproducible`、`--selftest`（只跑构建脚本 host 自检，不构建，12 项）；`--work`/`--cache` 默认 `<src>/r13/{build,cache}`（解析 `--src` 后派生）；`NETREC_GUI_BIN=FILE` 可指定 GUI 二进制（默认 `tools/nura/netrec-gui`）。
 - 输出：
   ```
-  artifacts/nura/netrec-nura.img            # 交付镜像（R13 快照 19,271,680 B；最新 R30 构建 17,960,960 B，见 §0/§13）
+  artifacts/nura/netrec-nura.img            # 交付镜像（R13 快照 19,271,680 B；最新 R32 构建 18,817,024 B，见 §0/§14）
   artifacts/nura/netrec-nura.img.md5/.sha256
   artifacts/nura/netrec-nura.info.txt       # bootimg 重解析
   artifacts/nura/netrec-nura.build.json     # 构建报告（含校验和/体积/策略）
@@ -528,3 +529,63 @@ R14 的触屏 GUI 已合入本镜像：
 - **不要在运行中** `killall wpa_supplicant`、`wpa_cli select_network`/`enable_network` 或
   `ip link set wlan0 down`（会崩 WCN3990 固件）；需要负向测试 180 s 回退时优先关闭 AP 或
   移出信号范围（仅人为 killall 测试会触发预期固件崩溃，用于验证 fallback）。
+
+---
+
+## 14. R32（2026-12-19）：GUI v3、Web 控制台与真机容量/时钟修正
+
+R32 在 R30 基础上集成设备端 GUI v3 与 PC Web 控制台（规格见 [docs/gui-v3.md](gui-v3.md)）。镜像
+新增/变更：
+
+- **`/init`（`tools/nura/init`）**：
+  - 联网确认后在后台 best-effort 同步时间（`ntp.aliyun.com` / `pool.ntp.org`，各 6 s 超时；不阻塞
+    启动；离线/不可达只记日志）。主内核无 RTC，否则时钟停留在 1970，备份文件名/界面时间错误。
+  - 在 `/images` 挂载独立 **4 GiB tmpfs**（`size=4G,mode=755`，重启清空；失败回退 rootfs 并记
+    WARN）。`/cache` 仅 256 MiB、rootfs 约 2.75 GiB，均无法容纳 system 级别临时镜像。
+  - `stage 9` 启动 `netrec-web --port 8080 --root /usr/share/netrec-web
+    --ctl /usr/share/netrec/netrec-ctl.sh --log /tmp/netrec-web.log`；supervision 循环在进程消失时
+    自动重启；与 R30 的 60 s / 180 s 网络监督和 240 s watchdog 并行，不阻塞启动。
+- **`tools/build-nura-recovery.sh`**：新增必需输入 `tools/nura/netrec-web-aarch64`（或
+  `NETREC_WEB_BIN`）、`tools/nura/netrec-web/static/`（或 `NETREC_WEB_STATIC_DIR`）、
+  `tools/nura/netrec-gui`（或 `NETREC_GUI_BIN`）；安装 `/usr/bin/netrec-web`、
+  `/usr/share/netrec-web/` 与 `/usr/bin/netrec-gui`；构建报告 JSON 增加
+  `web` 区块（binary/sha256/source/static files/bytes/port）。
+- **动态分区解析与真实容量（ctl）**：`/dev/disk/by-partlabel` 在真机上不含 boot/recovery/system，
+  且重启后 LUN 字母会变化；`part_dev_resolve` 改为依次尝试覆盖/配置、by-partlabel、by-name、
+  bootdevice/by-name，最后按 sysfs `/sys/class/block/sd*/uevent` 的 **`PARTNAME`** 查找并映射到
+  `/dev/<name>`，无法解析时拒绝操作（`no-partition`）。`status` 输出
+  `part_{boot,recovery,system}_{dev,size}`；真机实测 boot/recovery **64 MiB**、system **5 GiB**。
+  `file_size_bytes()` 使用 `stat -c %s` 快路径 + `wc -c` 兜底，替代大文件 `wc -c` 慢路径；`df`
+  4 GiB 计算改用浮点/`printf "%.0f"` 避免 32 位截断。
+- **Web API `/api/status.partitions`**：提供 `{boot,recovery,system}` 的真实 `{size,dev}`，驱动 Web
+  目标磁贴与备份行显示真机容量；`storage.ram_free = min(MemAvailable, /images 可用空间)`；
+  `dest=ram` 上传同时校验可用内存与 `/images` tmpfs 容量并预留 256 MiB（不足 409 `no-memory`）。
+  完整 5 GiB raw system 镜像不能经 Web/RAM 暂存后刷写（上传上限 4 GiB），system 流式备份直接写向
+  PC、不受此限。
+- **GUI v3（`gui/`）与 `netrec-web`（`tools/nura/netrec-web/`）**：设备端 1080×1920 扁平 Metro、
+  首页 + 4 二级页、深/浅色、中/英、全部可点击控件 ≥88×88（probe 遍历 37 场景 575 目标 0 违规）；
+  Web 端 1440×900（1024×768 可用）同源静态页 + HTTP API + HttpOnly PIN 会话；两端共享 ctl 操作锁；
+  目标白名单 boot/recovery/system、正式刷写/恢复 `confirm=1`、system 另需 `danger_ack=1`（勾选 +
+  长按 2 s）、写后回读 md5 校验、system 备份仅 stream-only；boot/recovery 写前默认快照；boot/recovery
+  镜像校验 bootimg 头。GUI 顶栏状态胶囊在任意页面显示锁占用方；Web 在设备端锁定期间进入锁定视图。
+  Wi-Fi 保持 R30 规则（不同 SSID/断开 = 保存 profile + BCB + 重启）；Web 端在发请求**之前**先显示
+  “正在重启设备…”遮罩，设备回来后自动跳登录页。
+- **镜像（构建产物，不随公开仓库发布）**：`18,817,024 B`（17.95 MiB），version `r32-gui-v3`，
+  md5 `c5a5e36a0a942758188445a78ce13dbc`，sha256
+  `fa737144d1c7a094bf7f06015105fd798c18d7865e8c17d660121e1a349210ec`；内嵌 GUI `2,891,432 B`、
+  `netrec-web` `1,046,112 B`、静态资源 20 文件 `415,692 B`。
+- **host 测试（R32 公开仓库实跑）**：`test-ctl-v3.sh` **433/433**、`test-ctl-flash.sh` **71/71**、
+  `test-ctl-misc.sh` **26/26**、`test-wifi.sh` **33/33**、`test-ssh.sh` **16 passed + 1 skipped**
+  （依赖齐全时 17/17）、`test-build-script.sh` **8/8**、`test-runtime.sh` **23/23**（隔离运行）、
+  `netrec-web/tests/test-web.sh` **352/352**；GUI host（需 vendor/SDL2，未随公开仓库提供）：
+  launcher **37/37**、probe **171 PASS / 0 FAIL（575 目标 0 违规）**、shell-probe **293 PASS/ok**、
+  ctl-test **26 + 71**；`selftest-host.sh` 对 R32 镜像 **53/53**；`verify-recovery.sh --skip-device`
+  **PASS=14 WARN=0 FAIL=0 SKIP=1**。
+- **真机验收摘要**：最终镜像启动后 `/images` 4 GiB tmpfs 自动挂载、NTP 同步成功、GUI/Web/dropbear/wpa
+  均启动；Web 全流程（上传/刷写/危险确认/试运行取消/备份/流式 system 5 GiB 与设备 md5 一致/恢复/
+  日志/设置/锁/主题语言/1024 布局）通过；Wi-Fi 2.4G↔5G 双向切换（遮罩即时显示、新连接码、自动重登、
+  无固件崩溃）、坏 profile 隔离、3 GiB RAM 上传、GUI 与 Web 锁状态同步；真实刷写仅执行 recovery，
+  boot/system 只验证门控、试运行、取消与互斥，未写 userdata/Android。
+- **限制**：仅 HTTP 局域网明文（无 TLS）、每响应 `Connection: close`、不支持 chunked 上传；流式
+  备份 token 一次性 300 秒、不支持断点续传；离线启动时钟仍停留在内核默认值；`favicon.ico` 404；
+  Web/GUI 实现截图与 aarch64 二进制不随公开仓库发布。

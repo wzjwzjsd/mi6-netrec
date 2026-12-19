@@ -22,7 +22,7 @@
    MEMORY SETTINGS
  *====================*/
 #define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (1024U * 1024U) /* 5 screens of widgets + icon/text objects */
+#define LV_MEM_SIZE (4U * 1024U * 1024U) /* v3 screens + dialogs + scroll lists */
 #define LV_MEM_ADR 0
 #define LV_MEM_BUF_MAX_NUM 16
 #define LV_MEMCPY_MEMSET_STD 0
@@ -93,8 +93,11 @@
     extern const lv_font_t ui_font_cjk_28;   \
     extern const lv_font_t ui_font_cjk_bold_28; \
     extern const lv_font_t ui_font_cjk_bold_32; \
+    extern const lv_font_t ui_font_cjk_bold_40; \
     extern const lv_font_t ui_font_cjk_bold_56; \
     extern const lv_font_t ui_font_num_96;   \
+    extern const lv_font_t ui_font_num_128;  \
+    extern const lv_font_t ui_font_icon_32;  \
     extern const lv_font_t ui_font_icon_48;  \
     extern const lv_font_t ui_font_icon_96;  \
     extern const lv_font_t ui_font_kb_28;

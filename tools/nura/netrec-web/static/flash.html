@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>镜像与刷写 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content" id="content">
+      <div class="page flash-page">
+        <div class="page-head">
+          <h1><span data-i18n="flash.title">镜像与刷写</span><small data-i18n="flash.title_en">IMAGES &amp; FLASH</small></h1>
+        </div>
+
+        <!-- main: upload + images + review -->
+        <div class="f2-stage flash-main active" id="flashMain">
+          <div class="f2-col">
+            <section class="card flash-upload">
+              <div class="sec-head">
+                <h3 data-i18n="flash.upload_title">上传镜像到设备</h3>
+                <span class="sub" data-i18n="flash.upload_en">DRAG &amp; DROP</span>
+                <button type="button" class="infobtn" id="uploadHelpBtn" title="上传说明" aria-label="上传说明">i</button>
+              </div>
+              <div class="seg" id="destSeg">
+                <button type="button" class="on" data-dest="cache" data-i18n="flash.dest_cache">保存到设备（/cache/images，重启保留）</button>
+                <button type="button" data-dest="ram" data-i18n="flash.dest_ram">临时保存到内存（/images，重启后清空）</button>
+              </div>
+              <div class="dropzone" id="dropzone">
+                <span class="ic"><svg width="22" height="22" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M24 38V14M15 23l9-9 9 9M8 42h32"/></svg></span>
+                <div class="dz-tx">
+                  <b data-i18n="flash.drop_text">将镜像文件拖拽到此处，或点击选择文件</b>
+                  <span class="sub" data-i18n="flash.drop_sub">支持 .img · 上传后会自动检查文件</span>
+                </div>
+                <button type="button" class="btn btn-accent" id="chooseFileBtn" data-i18n="flash.choose_file">选择文件</button>
+                <input type="file" id="fileInput" accept=".img" hidden>
+              </div>
+              <div class="row" style="font-size:12px;color:var(--muted)">
+                <span id="spaceInfo"></span>
+                <span id="ramNote" class="warn-text hidden" data-i18n="flash.ram_note">临时保存的镜像重启后需重新上传</span>
+              </div>
+              <div class="up-row hidden" id="upRow">
+                <div class="up-line">
+                  <span class="nm" id="upName"></span>
+                  <span class="muted" id="upDetail"></span>
+                  <span class="st" id="upPct"></span>
+                  <button type="button" class="btn btn-danger-out" id="upCancelBtn" data-i18n="flash.up_cancel">取消上传</button>
+                </div>
+                <div class="bar"><i id="upBar"></i></div>
+              </div>
+              <div class="err-box hidden" id="uploadError"></div>
+            </section>
+
+            <section class="card flash-imgs">
+              <div class="sec-head">
+                <h3><span data-i18n="flash.images_title">镜像列表</span> <small id="imgCount"></small></h3>
+                <button type="button" class="btn" id="refreshImgsBtn" data-i18n="flash.refresh_md5">刷新 / 核对 md5</button>
+              </div>
+              <div class="img-list" id="imgList"></div>
+              <div class="muted" style="font-size:11px" data-i18n="flash.ram_note">临时保存的镜像重启后需重新上传</div>
+            </section>
+          </div>
+
+          <div class="f2-col">
+            <section class="card review-card">
+              <h3>
+                <span data-i18n="flash.review_title">选择目标与审核</span>
+                <button type="button" class="infobtn" id="modeHelpBtn" title="刷写与试运行说明" aria-label="刷写与试运行说明">i</button>
+              </h3>
+              <div class="targets" id="targets">
+                <button type="button" class="target" data-t="boot">
+                  <b>boot <small class="cap" data-cap="boot"></small></b><span data-i18n="flash.target_boot_desc">开机分区</span><em class="risk-mid" data-i18n="flash.risk_mid">中风险</em>
+                </button>
+                <button type="button" class="target" data-t="recovery">
+                  <b>recovery <small class="cap" data-cap="recovery"></small></b><span data-i18n="flash.target_recovery_desc">恢复模式</span><em class="risk-low" data-i18n="flash.risk_low">低风险</em>
+                </button>
+                <button type="button" class="target" data-t="system">
+                  <b>system <small class="cap" data-cap="system"></small></b><span data-i18n="flash.target_system_desc">Android 系统</span><em class="risk-high" data-i18n="flash.risk_high">高风险</em>
+                </button>
+              </div>
+              <div class="mode-row">
+                <div class="mode-seg" id="modeSeg">
+                  <button type="button" class="dry on" data-m="dryrun" data-i18n="flash.mode_dry">试运行（不写入）</button>
+                  <button type="button" data-m="real" data-i18n="flash.mode_real">正式刷写</button>
+                </div>
+              </div>
+              <dl class="dinfo" id="reviewRows"></dl>
+              <div class="err-box hidden" id="checkMsg"></div>
+              <div class="risk-note" id="riskNote"></div>
+              <label class="checkline">
+                <input type="checkbox" id="ackCheck">
+                <span data-i18n="flash.ack_text">我已核对镜像名称、目标分区与 md5，了解写入失败时可能需要通过 SSH 重新刷写。</span>
+              </label>
+              <div class="review-actions">
+                <button type="button" class="btn" id="btnReset" data-i18n="flash.reset">重置</button>
+                <button type="button" class="btn btn-accent" id="btnNextFlash" data-i18n="flash.next_review">下一步：审核</button>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- web progress -->
+        <div class="f2-stage two" id="flashProgress">
+          <section class="card prog-card">
+            <div class="prog-head">
+              <h2 id="progTitle"></h2>
+              <span class="badge-live" id="progBadge"><i></i><span data-i18n="flash.badge_web">网页端操作进行中</span></span>
+            </div>
+            <div class="big-pct-row">
+              <span class="big-pct" id="progPct">0%</span>
+              <span class="big-pct-sub" id="progSub"></span>
+            </div>
+            <div class="bar"><i id="progBar"></i></div>
+            <div class="stats3">
+              <dl class="stat"><dt data-i18n="flash.written_total">已写 / 总量</dt><dd id="statWritten">—</dd></dl>
+              <dl class="stat"><dt data-i18n="flash.speed">速度</dt><dd id="statSpeed">—</dd></dl>
+              <dl class="stat"><dt data-i18n="flash.eta">预计剩余</dt><dd id="statEta">—</dd></dl>
+            </div>
+            <div class="vsteps" id="progSteps"></div>
+            <div class="recent-card">
+              <div class="recent-head"><span data-i18n="flash.recent_title">最近进展</span><span class="ro" data-i18n="flash.recent_live">实时</span></div>
+              <div class="recent-lines" id="progRecent"></div>
+            </div>
+            <div class="prog-actions">
+              <button type="button" class="btn btn-danger" id="btnCancelFlash" data-i18n="flash.cancel_btn">取消刷写</button>
+              <button type="button" class="btn" id="btnWaitFlash" disabled data-i18n="flash.cancel_wait">等待写入与核对完成</button>
+            </div>
+          </section>
+          <section class="card sync-card">
+            <h3><span data-i18n="flash.sync_title">执行状态</span><button type="button" class="infobtn" data-lock-help title="操作状态说明" aria-label="操作状态说明">i</button></h3>
+            <div class="sync-box compact">
+              <div class="row"><span class="dotg"></span><div><b data-i18n="flash.sync_web_b">网页端</b>：<span data-i18n="flash.sync_web">正在刷写，可取消</span></div></div>
+              <div class="row"><span class="dotw"></span><div><b data-i18n="flash.sync_device_b">设备</b>：<span data-i18n="flash.sync_device">会显示进度，暂时不能进行其他操作</span></div></div>
+              <div class="row"><span class="dotw"></span><div><b data-i18n="flash.sync_state_b">当前状态</b>：<span data-i18n="flash.sync_state">正在刷写，请稍候</span></div></div>
+              <div class="row"><span class="dotw"></span><div><b data-i18n="flash.sync_blocked_b">现在不能进行</b>：<span data-i18n="flash.sync_blocked">刷写 / 备份 / 恢复 / 删除 / 切网 / 重启</span></div></div>
+            </div>
+            <div class="disabled-list">
+              <div class="lbl" data-i18n="flash.disabled_list_title">现在不能进行的操作</div>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_flash">开始刷写（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_backup">开始备份 / 恢复（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_net">切换 Wi-Fi / 重启 Android（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_del">删除镜像 / 备份（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_upload">上传镜像（请稍候）</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- device busy / locked -->
+        <div class="f2-stage two" id="flashLocked">
+          <section class="card prog-card" style="border-top:6px solid var(--warn)">
+            <div class="prog-head">
+              <h2 id="lockTitle"></h2>
+              <span class="badge-live warn"><i></i><span data-i18n="flash.badge_device">设备正在操作</span></span>
+            </div>
+            <div class="big-pct-row">
+              <span class="big-pct" id="lockPct">0%</span>
+              <span class="big-pct-sub" id="lockSub"></span>
+            </div>
+            <div class="bar"><i id="lockBar" style="background:var(--warn)"></i></div>
+            <div class="lock-banner2" id="lockBanner"><span data-i18n="flash.locked_hint">设备正在刷写/备份，请稍候。完成后会自动恢复可用。</span></div>
+            <div class="vsteps" id="lockSteps"></div>
+            <div class="recent-card">
+              <div class="recent-head"><span data-i18n="flash.recent_title">最近进展</span><span class="ro" data-i18n="flash.recent_live">实时</span></div>
+              <div class="recent-lines" id="lockRecent"></div>
+            </div>
+            <div class="prog-actions">
+              <button type="button" class="btn" disabled data-i18n="flash.cancel_device">取消（只能在设备屏幕上操作）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.back_select">返回 / 重新选择镜像</button>
+            </div>
+          </section>
+          <section class="card sync-card">
+            <h3 data-i18n="flash.disabled_list_title">现在不能进行的操作</h3>
+            <div class="disabled-list">
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_flash">开始刷写（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_confirm">继续：二次确认（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_del">删除镜像 / 备份（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_backup">开始备份 / 恢复（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_net">切换 Wi-Fi / 重启 Android（请稍候）</button>
+              <button type="button" class="btn" disabled data-i18n="flash.disabled_upload">上传镜像（请稍候）</button>
+            </div>
+            <div class="sync-box">
+              <div class="row"><span class="dotw"></span><div data-i18n="flash.lock_state_line">当前状态：设备正在刷写，请等待完成</div></div>
+              <div class="row"><span class="dotg"></span><div data-i18n="flash.lock_after_line">完成后：会自动显示结果，网页端恢复可用</div></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- result -->
+        <div class="f2-stage two" id="flashResult">
+          <section class="card res-card">
+            <div class="res-head" id="resHead"></div>
+            <div class="res-lines" id="resLines"></div>
+            <div class="recent-card">
+              <div class="recent-head"><span data-i18n="flash.recent_title">最近进展</span><span class="ro" data-i18n="flash.recent_live">实时</span></div>
+              <div class="recent-lines" id="resRecent"></div>
+            </div>
+            <div class="res-actions" id="resActions"></div>
+          </section>
+          <section class="card sync-card">
+            <h3 id="resSumTitle" data-i18n="flash.result_summary">结果摘要</h3>
+            <div class="sync-box compact" id="resSummary"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/flash.js"></script>
+</body>
+</html>

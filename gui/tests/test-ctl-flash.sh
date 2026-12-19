@@ -62,6 +62,7 @@ FLASH_DRYRUN=$_dry
 IMAGES_DIRS="/images"
 ROLLBACK_IMG="/cache/recovery-orig.img"
 SSH_PORT=22
+PART_SIZE_OVERRIDE=8388608
 EOF
 }
 
@@ -91,12 +92,20 @@ wait_state() { # wait_state <pattern> [tries]
     return 1
 }
 
-mkimg() { # mkimg <path> <bytes> [random]
-    if [ "${3:-}" = "random" ]; then
-        head -c "$2" /dev/urandom >"$1"
-    else
-        head -c "$2" /dev/zero >"$1"
-    fi
+mkimg() { # mkimg <path> <bytes> [random] — valid Android bootimg header + payload
+    python3 - "$1" "$2" "${3:-zero}" <<'PY'
+import os, struct, sys
+path, total, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+pg, k, r = 4096, 4096, 4096
+hdr = b"ANDROID!" + struct.pack("<10I", k, 0, r, 0, 0, 0, 0, pg, 0, 0)
+body = bytearray(hdr + b"\0" * (pg - len(hdr)))
+if mode == "random":
+    body += os.urandom(total - len(body))
+else:
+    body += b"\0" * (total - len(body))
+with open(path, "wb") as f:
+    f.write(body)
+PY
 }
 
 # ---------------------------------------------------------------------------
@@ -170,7 +179,8 @@ contains "$st" "dryrun=1" "flash-status idle: dryrun reported"
 # ---------------------------------------------------------------------------
 mk_case drydone 1
 mkimg "$C_ROOT/images/test-recovery.img" 8388608
-printf 'UNCHANGED-TARGET' >"$C_ROOT/dev/sda15"
+head -c 8388608 /dev/zero >"$C_ROOT/dev/sda15"
+printf 'UNCHANGED-TARGET' | dd of="$C_ROOT/dev/sda15" conv=notrunc 2>/dev/null
 out=$(ctl flash-start "$C_ROOT/images/test-recovery.img" 2>&1); rc=$?
 eq "$rc" "0" "dry-run done: start exits 0"
 st=$(wait_state "message=试运行完成" 300)
@@ -188,13 +198,13 @@ eq "$(head -c 16 "$C_ROOT/dev/sda15")" "UNCHANGED-TARGET" \
 # ---------------------------------------------------------------------------
 mk_case realdone 0
 mkimg "$C_ROOT/images/test-recovery.img" 8388608 random
-out=$(ctl flash-start "$C_ROOT/images/test-recovery.img" 2>&1); rc=$?
+out=$(ctl flash-start "$C_ROOT/images/test-recovery.img" confirm=1 2>&1); rc=$?
 eq "$rc" "0" "real write: start exits 0"
 st=$(wait_state "message=写入完成" 400)
 contains "$st" "state=done" "real write: reaches done"
 contains "$st" "dryrun=0" "real write: dryrun=0"
 contains "$st" "percent=100" "real write: percent=100"
-contains "$st" "message=写入完成（未回读校验，请人工核对）" "real write: done message"
+contains "$st" "message=写入完成（已回读校验）" "real write: done message"
 contains "$st" "speed=" "real write: done reports speed"
 eq "$(wc -c <"$C_ROOT/dev/sda15" | tr -d ' ')" "8388608" "real write: target size matches"
 eq "$(md5sum "$C_ROOT/images/test-recovery.img" | cut -d' ' -f1)" \
@@ -206,7 +216,7 @@ eq "$(md5sum "$C_ROOT/images/test-recovery.img" | cut -d' ' -f1)" \
 # ---------------------------------------------------------------------------
 mk_case realfail 0 "/dev/full"
 mkimg "$C_ROOT/images/test-recovery.img" 8388608
-out=$(ctl flash-start "$C_ROOT/images/test-recovery.img" 2>&1); rc=$?
+out=$(ctl flash-start "$C_ROOT/images/test-recovery.img" confirm=1 2>&1); rc=$?
 eq "$rc" "0" "dd failure: start itself returns 0 (background write)"
 st=$(wait_state "error=dd 写入失败" 400)
 contains "$st" "state=error" "dd failure: state=error"

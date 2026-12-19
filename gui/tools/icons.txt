@@ -1,13 +1,10 @@
-# Material icon subset used by the net-recovery GUI.
+# Material icon subset used by the Nura Recovery GUI (v3).
 #
 #   <ascii>  <material-name>  <codepoint>  [hero]
 #
 # The ASCII character is what the C code writes in a label; gen-fonts.sh
-# remaps the Material Icons codepoint to it (`--range 0xE871=>0x41`), so UI
-# code can use plain "A".."z" literals through the ICON_* macros generated
-# into include/ui_icons.h.  Keep this file and the macros in sync — both are
-# generated from this single source of truth by tools/gen-icons.py.
-#
+# remaps the Material Icons codepoint to it, so UI code can use plain ASCII
+# literals through the ICON_* macros generated into include/ui_icons.h.
 # "hero" glyphs are additionally generated at 96 px for the big result icon.
 A dashboard         e871
 B sd_card           e623
@@ -21,7 +18,6 @@ I check_circle      e86c  hero
 J chevron_right     e5cc
 K refresh           e5d5
 L terminal          eb8e
-M adb               e60e
 N memory            e322
 O phone_android     e324
 P save              e161
@@ -33,8 +29,14 @@ a power_settings_new e8ac
 b restart_alt       f053
 c backup            e864
 d folder            e2c7
+e light_mode        e518
+f security          e32a
+g file_upload       e2c6
 h radio_button_unchecked e836
+i dark_mode         e51c
 j close             e5cd
+k schedule          e8b5
+l computer          e30c
 q arrow_back        e5c4
 s check             e5ca
 t sync              e627

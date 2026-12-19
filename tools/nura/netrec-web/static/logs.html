@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日志与诊断 · Nura Recovery Web</title>
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/pages.css">
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search).get('theme');
+    var s=(q==='light'||q==='dark')?q:localStorage.getItem('netrec.theme');
+    if(s==='light'||s==='dark') document.documentElement.setAttribute('data-theme',s);
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content" id="content">
+      <div class="page logs-page">
+        <div class="page-head">
+          <h1><span data-i18n="logs.title">日志与诊断</span><small data-i18n="logs.title_en">LOGS &amp; DIAGNOSTICS</small></h1>
+          <button type="button" class="btn" id="logsRefreshBtn" data-i18n="logs.refresh">刷新</button>
+          <button type="button" class="btn btn-accent" id="logsDownloadAllBtn">
+            <svg width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M24 6v26M14 22l10 10 10-10M8 42h32"/></svg>
+            <span data-i18n="logs.download_all">下载日志</span>
+          </button>
+        </div>
+
+        <div class="logs-cols">
+          <div class="logs-left">
+            <section class="card log-view-card">
+              <div class="log-head">
+                <h3 data-i18n="logs.view_title">日志查看</h3>
+                <span class="auto-tag" id="logAutoTag" data-i18n="logs.auto_on">自动刷新 1.5s</span>
+                <button type="button" class="btn btn-sm" id="logPauseBtn" data-i18n="logs.pause">暂停刷新</button>
+                <button type="button" class="btn btn-sm" id="logCopyBtn" data-i18n="common.copy">复制</button>
+              </div>
+              <div class="raw-note" data-i18n="logs.raw_note">以下为原始诊断日志，供排查问题使用</div>
+              <div class="log-tabs" id="logTabs" role="tablist">
+                <button type="button" class="log-tab on" data-tab="all" data-i18n="logs.tab_all">全部</button>
+                <button type="button" class="log-tab" data-tab="network" data-i18n="logs.tab_network">网络</button>
+                <button type="button" class="log-tab" data-tab="flash" data-i18n="logs.tab_flash">刷写</button>
+                <button type="button" class="log-tab" data-tab="backup" data-i18n="logs.tab_backup">备份</button>
+                <button type="button" class="log-tab" data-tab="service" data-i18n="logs.tab_service">服务</button>
+                <button type="button" class="log-tab" data-tab="web" data-i18n="logs.tab_web">Web</button>
+              </div>
+              <div class="logbox" id="logBox" aria-label="日志输出" aria-live="off"></div>
+              <div class="log-foot">
+                <span id="logFootInfo"></span>
+                <span class="spacer"></span>
+                <label class="switch"><input type="checkbox" id="logAutoToggle" checked><span data-i18n="logs.switch_label">自动刷新</span></label>
+                <button type="button" class="btn btn-sm" id="logFullDlBtn" data-i18n="logs.download_full">下载完整日志</button>
+              </div>
+            </section>
+          </div>
+
+          <div class="logs-right">
+            <section class="card src-card">
+              <h3><span data-i18n="logs.sources_title">日志文件与来源</span>
+                <button type="button" class="infobtn" id="logsHelpBtn" data-i18n-title="logs.help_title" title="日志说明" aria-label="日志说明">i</button>
+              </h3>
+              <div class="src-list" id="srcList"></div>
+            </section>
+            <section class="card dmesg-card2">
+              <h3><span data-i18n="logs.dmesg_title">系统日志</span>
+                <small data-i18n="logs.dmesg_sub">内核与驱动</small>
+                <button type="button" class="infobtn" id="dmesgHelpBtn" data-i18n-title="logs.help_title" title="日志说明" aria-label="日志说明">i</button>
+              </h3>
+              <div class="dmesg-box2" id="dmesgBox"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/common.js"></script>
+<script src="/assets/logs.js"></script>
+</body>
+</html>

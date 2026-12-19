@@ -11,7 +11,9 @@
 #           dropbear + qrtr/rmtfs/tqftpserv/pd-mapper/diag-router,
 #           all 269 kernel modules (.ko.xz, depmod'ed on the host),
 #           small qcom/ath10k firmware, and tools/nura/{init,netrec-*.sh,
-#           netrec-ctl, netrec-gui, netrec-gui.sh, gui-netrec-ctl.sh}
+#           netrec-ctl, netrec-gui, netrec-gui.sh, gui-netrec-ctl.sh},
+#           plus the GUI v3 web console: /usr/bin/netrec-web +
+#           /usr/share/netrec-web/ (static frontend)
 #
 # Firmware strategy (see docs/nura-recovery.md)
 #   The 56.4 MB single-file modem.mbn never enters the 64 MiB recovery slot.
@@ -47,6 +49,12 @@
 # then copy it to tools/nura/netrec-gui, or set NETREC_GUI_BIN=<path> to use
 # an existing aarch64 static netrec-gui binary.
 #
+# Web console (GUI v3): the prebuilt aarch64 binary defaults to
+#   tools/nura/netrec-web-aarch64 (or NETREC_WEB_BIN=<path>); the static
+#   frontend defaults to tools/nura/netrec-web/static/
+#   (or NETREC_WEB_STATIC_DIR=<dir>).  Build the binary with:
+#     PATH=gui/vendor/toolchain/bin:$PATH make -C tools/nura/netrec-web TARGET=aarch64
+#
 # --selftest runs host-side self-checks (keyless authorized_keys, safe git
 # metadata + report JSON, shell syntax gate, conf timeout) and exits without
 # building anything.
@@ -56,7 +64,7 @@
 set -euo pipefail
 umask 022
 
-VERSION="r13-2-gui"
+VERSION="r32-gui-v3"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 TOOLS_DIR="$REPO_DIR/tools"
@@ -72,6 +80,8 @@ CACHE=${CACHE:-}
 PUBKEY=${PUBKEY:-}
 MODEM_IMG=${MODEM_IMG:-}
 GUI_BIN=${NETREC_GUI_BIN:-$NURA_DIR/netrec-gui}
+WEB_BIN=${NETREC_WEB_BIN:-$NURA_DIR/netrec-web-aarch64}
+WEB_STATIC_DIR=${NETREC_WEB_STATIC_DIR:-$NURA_DIR/netrec-web/static}
 REBUILD_ROOTFS=0
 REPRO=1
 SELFTEST=0
@@ -285,7 +295,7 @@ write_build_report() {
            CPIO_FILES DEPLINES KEYFILE BB_LINKS MODEM_AUDIT CMDLINE OS_VERSION \
            OFF_KERNEL OFF_RAMDISK OFF_TAGS PAGE_SIZE VERSION GIT_REV GIT_DIRTY \
            KERNEL_VMLINUZ KERNEL_DTB KVER MODULE_REL WATCHDOG_TIMEOUT \
-           GUI_BIN GUI_SOURCE
+           GUI_BIN GUI_SOURCE WEB_BIN WEB_SOURCE WEB_STATIC_DIR
     python3 - <<'PY' || die "report generation failed"
 import hashlib, json, os, sys
 
@@ -315,6 +325,17 @@ dirty = to_int(e.get('GIT_DIRTY'), 0)
 if dirty < 0:
     dirty = 0
 gui_path = e.get('GUI_BIN', '')
+web_path = e.get('WEB_BIN', '')
+web_static = e.get('WEB_STATIC_DIR', '')
+web_files = 0
+web_bytes = 0
+if web_static and os.path.isdir(web_static):
+    for _r, _ds, _fs in os.walk(web_static):
+        for _f in _fs:
+            _p = os.path.join(_r, _f)
+            if os.path.isfile(_p):
+                web_files += 1
+                web_bytes += os.path.getsize(_p)
 rep = {
     'builder': 'mi6-netrec/tools/build-nura-recovery.sh',
     'version': e['VERSION'],
@@ -323,6 +344,14 @@ rep = {
         'binary': os.path.basename(gui_path) if gui_path else '',
         'source': e.get('GUI_SOURCE', ''),
         'sha256': sha256(gui_path) if gui_path and os.path.isfile(gui_path) else '',
+    },
+    'web': {
+        'binary': os.path.basename(web_path) if web_path else '',
+        'source': e.get('WEB_SOURCE', ''),
+        'sha256': sha256(web_path) if web_path and os.path.isfile(web_path) else '',
+        'static': {'path': 'tools/nura/netrec-web/static',
+                   'files': web_files, 'bytes': web_bytes},
+        'port': 8080,
     },
     'image': {
         'path': e['IMAGE'],
@@ -586,6 +615,9 @@ run_selftest() {
     WATCHDOG_TIMEOUT=$(read_netrec_timeout "$NURA_DIR/etc/netrec/netrec.conf")
     GUI_BIN="$st_dir/rpt/gui"
     GUI_SOURCE="tools/nura/netrec-gui"
+    WEB_BIN="$st_dir/rpt/netrec-web-aarch64"
+    WEB_SOURCE="tools/nura/netrec-web-aarch64"
+    WEB_STATIC_DIR="$st_dir/rpt/static"
     GIT_REV="unknown"
     GIT_DIRTY="0"
     if write_build_report >"$st_dir/rpt/report.log" 2>&1 &&
@@ -600,11 +632,14 @@ assert d['runtime']['watchdog']['timeout_s'] == 240, d['runtime']['watchdog']
 assert '6-digit' in d['userland']['sshd'], d['userland']['sshd']
 assert 'empty authorized_keys' in d['userland']['authorized_key_source']
 assert d['gui']['source'] == 'tools/nura/netrec-gui', d['gui']
+assert d['web']['source'] == 'tools/nura/netrec-web-aarch64', d['web']
+assert d['web']['binary'] == 'netrec-web-aarch64', d['web']
+assert d['web']['port'] == 8080, d['web']
 PY
     then
-        st_pass "report JSON: no-git rev=unknown dirty=0 timeout=240 gui/sshd metadata"
+        st_pass "report JSON: no-git rev=unknown dirty=0 timeout=240 gui/web/sshd metadata"
     else
-        st_fail "report JSON: no-git rev=unknown dirty=0 timeout=240 gui/sshd metadata"
+        st_fail "report JSON: no-git rev=unknown dirty=0 timeout=240 gui/web/sshd metadata"
     fi
     GIT_DIRTY="?"
     if write_build_report >"$st_dir/rpt/report2.log" 2>&1 &&
@@ -665,6 +700,26 @@ if [ ! -x "$GUI_BIN" ]; then
   existing aarch64 static netrec-gui binary."
 fi
 msg "  gui   = $GUI_BIN ($GUI_SOURCE)"
+# GUI v3 web console (netrec-web): binary + static frontend.  Like the touch
+# GUI binary, the aarch64 service binary is omitted from the public export.
+if [ -n "${NETREC_WEB_BIN:-}" ]; then
+    WEB_SOURCE="NETREC_WEB_BIN"
+else
+    WEB_SOURCE="tools/nura/netrec-web-aarch64"
+fi
+if [ ! -x "$WEB_BIN" ]; then
+    die "web console binary missing or not executable: $WEB_BIN
+  Build it with:  PATH=gui/vendor/toolchain/bin:\$PATH make -C tools/nura/netrec-web TARGET=aarch64
+  (output: tools/nura/netrec-web/build/netrec-web-aarch64)
+  then copy it to tools/nura/netrec-web-aarch64, or set NETREC_WEB_BIN=<path>."
+fi
+if [ ! -f "$WEB_STATIC_DIR/index.html" ]; then
+    die "web console static assets missing: $WEB_STATIC_DIR/index.html
+  The GUI v3 frontend lives in tools/nura/netrec-web/static/ (or set
+  NETREC_WEB_STATIC_DIR=<dir>)."
+fi
+msg "  web   = $WEB_BIN ($WEB_SOURCE)"
+msg "  webui = $WEB_STATIC_DIR ($(find "$WEB_STATIC_DIR" -type f | wc -l) files)"
 for c in python3 tar gzip cpio find sort xz depmod qemu-aarch64-static; do
     need_cmd "$c"
 done
@@ -872,6 +927,11 @@ install -m 0755 "$NURA_DIR/netrec-ctl" "$ROOT/sbin/netrec-ctl"
 install -D -m 0755 "$GUI_BIN" "$ROOT/usr/bin/netrec-gui"
 install -D -m 0755 "$NURA_DIR/netrec-gui.sh" "$ROOT/usr/share/netrec/netrec-gui.sh"
 install -D -m 0755 "$NURA_DIR/gui-netrec-ctl.sh" "$ROOT/usr/share/netrec/netrec-ctl.sh"
+# --- web console (GUI v3): aarch64 static HTTP service + static frontend ---
+install -D -m 0755 "$WEB_BIN" "$ROOT/usr/bin/netrec-web"
+mkdir -p "$ROOT/usr/share/netrec-web"
+cp -a "$WEB_STATIC_DIR/." "$ROOT/usr/share/netrec-web/"
+chmod -R u+rwX,go+rX "$ROOT/usr/share/netrec-web"
 install -d "$ROOT/images"
 install -m 0644 "$NURA_DIR/etc/profile" "$ROOT/etc/profile"
 
@@ -928,7 +988,9 @@ head -n1 "$ROOT/init" | grep -qx '#!/bin/sh' || die "/init has no #!/bin/sh sheb
 [ -x "$ROOT/usr/bin/netrec-gui" ] || die "touch GUI binary missing"
 [ -x "$ROOT/usr/share/netrec/netrec-gui.sh" ] || die "GUI launcher missing"
 [ -x "$ROOT/usr/share/netrec/netrec-ctl.sh" ] || die "GUI netrec-ctl bridge missing"
-ok "static gates passed (shell syntax, py_compile, ELF deps, touch GUI)"
+[ -x "$ROOT/usr/bin/netrec-web" ] || die "web console binary missing"
+[ -f "$ROOT/usr/share/netrec-web/index.html" ] || die "web console static index missing"
+ok "static gates passed (shell syntax, py_compile, ELF deps, touch GUI, web console)"
 
 # ---------------------------------------------------------------------------
 # 8. cpio.gz ramdisk
@@ -955,6 +1017,7 @@ for req in ./init ./bin/busybox.static ./bin/sh ./sbin/wpa_supplicant \
            ./lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin \
            ./etc/netrec/netrec.conf ./etc/netrec/wpa_supplicant.conf \
            ./etc/netrec/netrec-ssh.sh ./etc/netrec/netrec-wifi.sh ./etc/netrec/netrec-watchdog.sh ./sbin/netrec-ctl \
+           ./usr/bin/netrec-gui ./usr/bin/netrec-web ./usr/share/netrec-web/index.html \
            ./root/.ssh/authorized_keys; do
     grep -qxF "${req#./}" "$WORK/ramdisk-files.txt" \
         || die "ramdisk is missing required file: $req"

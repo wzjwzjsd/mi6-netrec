@@ -51,7 +51,7 @@ cd $HOME/mi6-netrec
 | host key | dropbear `-R` 每次启动**重新生成 host key** → 工具默认 `StrictHostKeyChecking=no`；局域网敏感场景可 `SSH_STRICT=1`（accept-new + `~/.ssh/known_hosts_mi6`） |
 | 设备侧工具 | busybox：`md5sum sha256sum wget head od dd sync blockdev df stat cat mv rm`…；**没有 `scp`/`sftp-server`/`curl`**（这是传输通道选择的依据，见 §4） |
 | 设备内存储 | `/cache` = `/dev/sda16` 256 MiB ext4（**两系统共用**，Android 侧也能读到）；`/tmp` tmpfs；userdata（112 GiB）**未挂载** |
-| 设备内路径 | 日志 `/cache/nura-netrec.log`、`/cache/nura-dmesg.log`、`/cache/nura-gui.log`；镜像 `/cache/images/`；审计 `/cache/images/flash-history.log`；状态 `/run/netrec.status`、`/run/netrec.devs` |
+| 设备内路径 | 日志 `/cache/nura-netrec.log`、`/cache/nura-dmesg.log`、`/cache/nura-gui.log`、Web `/tmp/netrec-web.log`；镜像 `/cache/images/` 与临时内存盘 `/images/`；审计 `/cache/images/flash-history.log`；状态 `/run/netrec.status`、`/run/netrec.devs` |
 | 主机资产 | 全分区备份 `$HOME/mi6-backup/`（`partitions/*.img` + `manifest_partitions.md5`）；本工具默认读它做回滚源 |
 | 看门狗 | 联网失败（`NETREC_TIMEOUT=240`，约 4 分钟）自动清 misc BCB 并重启回 Android——**这是无 USB 情况下的安全网** |
 
@@ -162,7 +162,7 @@ $SSH 'uname -a; ip -4 addr show wlan0; netstat -lnt'
 - 只允许写设备 `/cache /tmp /images /root`（`--allow-any-dest` 才放开）。
 - 目标已存在且 md5 相同 → **幂等跳过**，不重复传。
 - 空间：`/cache` 只有 256 MiB，实际可用约 230 MiB（日志/旧镜像会占用）。**超过 ~200 MiB 的镜像不要走 /cache**，用 `flash-partition.sh --stream`。
-- `/images` 在 initramfs rootfs（RAM）上，`/tmp` 是 tmpfs——写大文件会吃内存，仅适合小文件/临时测试。
+- `/images` 自 R32 起由 `/init` 挂载为独立 **4 GiB tmpfs**（RAM，重启清空；挂载失败回退 rootfs 并记 WARN）；`/tmp` 是 tmpfs。大镜像上传会占用内存，仅适合临时测试；`/cache` 仅约 256 MiB。
 - 传完的镜像会出现在设备 GUI 的「镜像列表页」（GUI 扫 `/images /cache/images`），可以现场让用户点选刷写（GUI 默认 dry-run）。
 
 ### 4.4 失败排查
@@ -477,3 +477,20 @@ cd $HOME/mi6-netrec
 - [`docs/rescue-channel.md`](rescue-channel.md) — Wi-Fi 失联时的救援通道
 - [`docs/incident-wlan-wedge.md`](incident-wlan-wedge.md) — WLAN 被弄挂的事故与恢复要求
 - [`recon/r15-remote-notes.md`](../recon/r15-remote-notes.md) — 本任务自测证据与设计决策
+
+---
+
+## 12. R32 补充：Web 控制台 / GUI v3 入口与共享锁（2026-12-19）
+
+- 设备启动网络后除 SSH/触屏 GUI 外，另在 **8080** 启动 Web 控制台（`netrec-web`，静态资源在
+  initramfs `/usr/share/netrec-web/`，日志 `/tmp/netrec-web.log`）；登录码与当次启动的 6 位 SSH
+  连接码相同，会话 30 分钟空闲过期。
+- 上传：`dest=cache` 写 `/cache/images`（持久，受 `/cache` 约 256 MiB 限制）；`dest=ram` 写
+  `/images`（4 GiB tmpfs，重启清空，上传同时校验可用内存并预留 256 MiB，上限 4 GiB）。Web 的
+  `system` 备份只能直接流式保存到电脑（`stream-only`）。
+- 双端锁：GUI/Web/命令行共用 `netrec-ctl.sh` 操作锁，同一时刻只允许一个 `flash`/`backup`/
+  `backup-stream`/`restore`；冲突 API 返回 423 + lock 对象，另一端禁用冲突操作并提示等待。
+- 分区发现：`/dev/disk/by-partlabel` 在真机不含 boot/recovery/system 且 LUN 字母可能变化，ctl 按
+  sysfs `PARTNAME` 动态解析并验证；`/api/status.partitions` 提供真实容量。
+- 更多细节见 [docs/gui-v3.md](gui-v3.md)；离线自测命令与计数见 README §5 与
+  [tools/nura/netrec-web/README.md](../tools/nura/netrec-web/README.md)。

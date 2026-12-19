@@ -3,17 +3,20 @@
 [English](README.md) | **简体中文**
 
 > 给 **USB 数据口彻底损坏**的小米6 做一套「不接电脑 USB 也能刷机/救援」的 recovery：
-> 开机自建 Wi-Fi + SSH + 触屏 GUI，用户态完全跑在内存里，从 recovery 里就能收日志、
-> 传镜像、dd 写分区、回滚分区。
+> 开机自建 Wi-Fi + SSH + 触屏 GUI（R32 另加 PC Web 控制台），用户态完全跑在内存里，从 recovery
+> 里就能收日志、传镜像、dd 写分区、回滚分区。
 
 本仓库是 R20 的 **sanitized 公开导出**，共三个 commit、无旧历史：initial `2849c68` = 源仓库 `bb7aa6e`（R18 状态）；第二个 commit `2318c55` 叠加源仓库 `af3a85a`
 （**R19：每次启动随机 6 位 SSH 登录码 + 并行会话 + `ssh-parallel.sh`**）；第三个 commit 加入本双语 README（与 `DESCRIPTION.txt`）。
 **2026-12-17 审阅修复**为之后的提交：三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）、源码同步提交 `7db0159` 与回填提交 `ef37f59`。
 **R27/R28 Wi-Fi 恢复加固与 GUI 修复**（源提交 `30de8bf`、`74ee457`）同步在 **`8e01c2b`**（25 个文件：21 修改 + 4 个新 fixture）。
 **R30**（源 `d587983` R30 修复 + `cc56846` GUI 二进制/文档元数据）的固件安全监督/profile/重启加固与测试同步在 **`422291b`**，
-随后由 R29/R30 文档/README/AUDIT 提交（HEAD）更新文档。当前状态：**11 个 commit / 190 个文件**——逐条清单见
-[§10](#10-2026-12-17-审阅修复记录) 与 [AUDIT.md](AUDIT.md)（commit/文件数）。
-仓库**不含** recovery 镜像成品、设备备份/分区表/dump、第三方二进制、密钥、日志与本地路径；
+随后由 R29/R30 文档/README/AUDIT 提交更新文档。**R32 GUI v3**（源 `c38a527`：设备端 LVGL GUI
+重写 + `netrec-web` Web 控制台 + ctl/锁/init/NTP/tmpfs/分区修复）同步在 **`R32_SYNC_SHA`**（42 个新文件 +
+40 个修改的代码/脚本 + 文档），随后是本 docs/README/AUDIT 更新与回填 SHA 的跟进提交。当前状态：
+**13 个 commit / 232 个文件**——逐条清单见 [§10](#10-2026-12-17-审阅修复记录) 与 [AUDIT.md](AUDIT.md)
+（commit/文件数）。
+仓库**不含** recovery 镜像成品、设备备份/分区表/dump、第三方二进制、R32 截图、密钥、日志与本地路径；
 移除清单与复查方法见 [AUDIT.md](AUDIT.md)。
 
 ---
@@ -43,7 +46,9 @@
 Nura 路线镜像约 17 MiB（firmware-free），远小于 64 MiB 的 recovery 槽；启动后：
 modem 6.4 s running → ath10k 8.2 s probe → 13 s 关联 Wi-Fi → 14 s 网络在线
 （静态 IP + 默认路由）→ dropbear 监听 22/2222（root 公钥登录 + 每次启动随机 6 位码）→ 触屏 GUI
-（1080×1920，自动解绑 fbcon）→ 240 s（`NETREC_TIMEOUT=240`）内未联网则看门狗自动清 BCB 回 Android。
+（1080×1920，自动解绑 fbcon）→ Web 控制台 8080（R32；静态资源在 initramfs）→ 240 s
+（`NETREC_TIMEOUT=240`）内未联网则看门狗自动清 BCB 回 Android。R32 把 `/images` 挂为 4 GiB tmpfs，
+并在联网后后台 best-effort 同步 NTP 时间（主内核无 RTC）。
 
 **Wi-Fi 连接模型（R27/R28/R30，2026-12-17）。** 真机测试表明，ath10k/WCN3990 固件在运行中切换 Wi-Fi 时会
 **崩溃**：重启 `wpa_supplicant`、动态 `wpa_cli add_network/select_network` 或 `ip link set wlan0 down`
@@ -65,21 +70,65 @@ BCB 写入或重启失败，不碰 supplicant，继续 180 s 回退。`netrec_mi
 镜像与 GUI 二进制均不提交到公开仓库。详见 [docs/wifi-gui.md](docs/wifi-gui.md) §10 与
 [docs/nura-recovery.md](docs/nura-recovery.md) §13。
 
-## 3. 当前状态（R20 导出：R18 `bb7aa6e` + R19 `af3a85a`，2026-12-13；2026-12-17 审阅修复与 R27/R28/R30 同步）
+## 2.1 GUI v3 与 Web 控制台（R32，2026-12-19）
+
+- **设备端触屏 GUI（LVGL 8.3，1080×1920）**：Win10/8.1 扁平 Metro 风格；深色默认/浅色可切、中文默认/
+  English 可切；首页（SSH 命令、6 位连接码、Web URL、状态瓦片、4 个任务磁贴、重启 Android）+ 4 个二级页：
+  连接与传输 / 镜像与刷写 / 备份与恢复 / 系统与设置。所有可点击控件 ≥ 88×88 px（host probe 遍历 37 个
+  场景 575 个可交互对象，0 违规）；无 ADB 入口、不显示固定机型名。主题/语言持久化到
+  `/cache/netrec-ui.conf`（`ui-prefs`/`ui-prefs-set`）。
+- **PC Web 控制台（`tools/nura/netrec-web/`，端口 8080）**：C11/POSIX 静态 HTTP 服务 + 同源页面
+  （1440×900 布局，1024×768 可用）：登录（6 位连接码与 SSH 密码相同、每启动随机；HttpOnly
+  SameSite=Strict cookie，30 分钟空闲过期，同 IP 连续 5 次失败冷却 30 秒）、概览、连接与传输（Wi-Fi
+  扫描/连接/断开 + PC 传输）、镜像与刷写、备份与恢复、日志与诊断、设置。统一错误体；锁忙返回 HTTP 423
+  + lock 对象；`/api/status.partitions` 暴露真实分区容量。
+- **共享 ctl 与操作锁**：GUI、Web 与命令行都调用同一个 `tools/nura/gui-netrec-ctl.sh`（镜像内与
+  `gui/scripts/netrec-ctl.sh` 逐字节一致）；`lock.d`/`lock.info` 保证同一时刻只有一个
+  `flash`/`backup`/`backup-stream`/`restore`。设备端操作时 Web 进入锁定视图；Web 操作时设备端顶栏状态
+  胶囊在任意页面显示占用方/提示。
+- **安全默认**：目标白名单仅 `boot`/`recovery`/`system`；正式刷写/恢复需 `confirm=1`，`system` 另需
+  `danger_ack=1`（勾选风险 + 长按 2 秒）；写入后从目标分区回读并比对 md5（不一致 `verify-failed`）；
+  `system` 备份仅允许直接保存到电脑（`stream-only`）；`boot`/`recovery` 正式刷写前默认快照旧分区；
+  boot/recovery 镜像须通过 Android bootimg 头校验。
+- **真实容量与时钟**：`/cache` 仅 256 MiB；`/init` 在 `/images` 挂载 4 GiB tmpfs（RAM，重启清空）；
+  真实 boot/recovery 分区 64 MiB、system 5 GiB（按 sysfs `PARTNAME` 动态解析，LUN 字母变化不影响）；
+  联网后后台 NTP 同步时间。
+- **Wi-Fi（R30 规则不变 + Web 交互）**：同 SSID 立即成功；不同 SSID 或断开 = 保存 profile + misc
+  `boot-recovery` BCB + 重启恢复。Web 端在**发请求之前**先显示“正在重启设备…”遮罩，设备回来后自动跳
+  登录页；不 kill/restart 活 supplicant、不动态切网。
+- **构建/init**：镜像构建另需 `tools/nura/netrec-web-aarch64`（或 `NETREC_WEB_BIN`）、
+  `tools/nura/netrec-web/static/`（或 `NETREC_WEB_STATIC_DIR`）、`tools/nura/netrec-gui`（或
+  `NETREC_GUI_BIN`）；`/init` 在 `stage 9` 启动并守护 Web 服务，不阻塞 R30 的 60 s/180 s 监督与
+  240 s watchdog；构建报告新增 `web` 区块。
+- **最新 R32 镜像产物（已构建，未提交/未发布）**：`18,817,024 B`，version `r32-gui-v3`，md5
+  `c5a5e36a0a942758188445a78ce13dbc`，sha256
+  `fa737144d1c7a094bf7f06015105fd798c18d7865e8c17d660121e1a349210ec`；内嵌 GUI `2,891,432 B`
+  （md5 `66370ae7e3b42f32d8d0750329ad0d1e`）与 `netrec-web` `1,046,112 B`（md5
+  `9f9d22bc489cf8f0ba66910984f6e415`）。公开仓库不包含镜像、aarch64 二进制、实现截图与 `recon/`。
+- **host 测试计数（R32）**：ctl-v3 433、ctl-flash 71、ctl-misc 26、wifi 33、ssh 16+1 skipped（有镜像
+  busybox 时 17/17）、runtime 23（隔离会话）、build-script 8、netrec-web 352；GUI launcher 37、probe
+  171 PASS（575 目标 0 违规）、shell-probe 293 PASS/ok、ctl-test 26+71（GUI host 构建需
+  `fetch-vendor.sh` + SDL2）；镜像 `selftest-host.sh` 53/53、`verify-recovery.sh --skip-device`
+  PASS=14 FAIL=0 SKIP=1。
+- 详见 [docs/gui-v3.md](docs/gui-v3.md)、[gui/README.md](gui/README.md)、
+  [tools/nura/netrec-web/README.md](tools/nura/netrec-web/README.md)。
+
+## 3. 当前状态（R20 导出：R18 `bb7aa6e` + R19 `af3a85a`，2026-12-13；2026-12-17 审阅修复与 R27/R28/R30 同步；R32 GUI v3 2026-12-19）
 
 | 项 | 状态 |
 |---|---|
 | recovery 镜像构建 | ✅ `tools/build-nura-recovery.sh` 可复现（固定 mtime + `gzip -9n`，连续两次构建 md5 一致） |
-| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB；主机套件：`test-wifi.sh` **33/33**、`test-runtime.sh` **23/23**、`test-ssh.sh` 17/17（SKIP 单列）、`test-build-script.sh` 6/6、`build-nura-recovery.sh --selftest` 12/12、`remote/selftest.sh` 72/72；`selftest-host.sh` 在当前 firmware-free 镜像上 **49/49**（原 2 项 stale 断言——misc `<dev>/sda9` 路径、镜像内 `mba.mbn`——已在 2026-12-17 审阅修复中改正）；`VERIFY_PROFILE=nura verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1**（需原始备份满足 `backup-exists`） |
+| 静态自检 | ✅ bootimg 重解析、kernel/DTB round-trip、ramdisk gzip+cpio 重解、ELF 依赖 0 缺失、镜像 < 分区且余量 > 2 MiB；主机套件：`test-ctl-v3.sh` **433**、`test-ctl-flash.sh` **71**、`test-ctl-misc.sh` **26**、`test-wifi.sh` **33/33**、`test-runtime.sh` **23/23**（隔离运行）、`test-ssh.sh` **16 passed + 1 skipped**（有 busybox 时 17/17）、`test-build-script.sh` **8/8**、`build-nura-recovery.sh --selftest` 12/12、`netrec-web/tests/test-web.sh` **352**、`remote/selftest.sh` 72/72；`selftest-host.sh` 在 R32 镜像上 **53/53**；`VERIFY_PROFILE=nura verify-recovery.sh --skip-device --image <image>` = **PASS=14 WARN=0 FAIL=0 SKIP=1**（需原始备份满足 `backup-exists`） |
 | 真机启动 | ✅ Nura recovery 在 recovery 槽真实启动；fbcon 自动解绑、触屏（Synaptics S3330）可用 |
 | 网络 | ✅ 开机 Wi-Fi 关联成功（内置开放 SSID 或 saved profile）、静态 IP 在线、默认路由/DNS 正常；**R28/R30 连接模型**：同 SSID → 立即 ok（不扫描/不改 supplicant/不重启）；不同 SSID → 校验输入（拒绝控制字符）+ 暂存 profile + misc `boot-recovery` + 提交 profile + `reboot -f`，下次启动只关联一次（home SSID 静态 `.240`，其它 AP DHCP→静态）。**新镜像 `8d84dabb…`（源 `cc56846`）已真机验证**：同 SSID 立即成功、2.4G↔5G 保存 profile + 重启（`.240`/ONLINE、无固件崩溃）、`wifi-disconnect`、坏 profile `.bad` + BCB + 重启 → 默认配置关联一次；旧镜像 `7a468df2…` 与新镜像 180 s 回退均验证 |
 | Wi-Fi 监督（R27/R28/R30） | ✅ 真实在线判定（`wlan0 associated + 可用 IPv4 + sshd`，或 `ONLINE` 标记）；未关联但残留 IPv4 会 flush；60 s 重试用墙钟 elapsed，活着的 supplicant 只 `reassociate`（不存在则按默认配置启动一次；**绝不** enable/select/terminate/kill/restart）；坏 saved profile → `.bad` 隔离 + BCB + 重启 → 下次开机默认配置只关联一次（不原地重启 supplicant）；180 s 清 BCB + `reboot -f` 回 Android（新镜像实测约 237 s）；240 s boot watchdog 兜底；host 单测 `test-runtime.sh` 23/23 |
 | SSH | ✅ dropbear 22/2222，root 公钥免密；可远程收日志、截图、传文件（真机验证） |
 | SSH 6 位码 / 并行会话（R19） | ✅ 每次启动随机 6 位登录码（随机 salt 写 `/etc/shadow`，仅本次启动有效），公钥/密码双通道；dropbear fork-per-connection 支持并行会话，`tools/remote/ssh-parallel.sh` 多目标并发；host 单测 `test-ssh.sh`（17 个用例；缺依赖的用例记 `SKIP` 不计 PASS——镜像 busybox + openssl 齐全时 17/17，无 qemu 时 16 PASS + 1 SKIP）、`test-ssh-parallel.sh` 13/13，qemu 内镜像 dropbear 密码认证 E2E 通过 |
-| GUI | ✅ Android 10 / Material Design 2 风格触屏 GUI（诊断/镜像/刷写/回滚/设置/Wi-Fi 等屏，host 截图 + qemu 一致性校验）；R22 审阅修复：flash 协议键统一、ctl 异步轮询（最坏 poll 1718 ms→1 ms）、取消状态、重启到 Recovery 的 misc 解析、触摸 fd 清理；**R28/R30**：`wifi-connect|ok|reboot=1` 保持“连接中”遮罩到重启（不启 status 轮询），重启后新 GUI 显示实际网络；`wifi-disconnect` 也重启；launcher 在 `NETREC_DEV_ROOT` 下解析 `NETREC_TOUCH=/dev/input/...`（`gui/scripts/netrec-gui.sh` = `tools/nura/netrec-gui.sh`）；host 测试 launcher **37/37**、`probe` **30 PASS**、`shell-probe` **226 项**、`ctl-test` 11+26+71；R28/R30 GUI 二进制 = 2,022,560 B，md5 `af1c4591b7f5141ee3d2b894c7c58f19`，已内嵌新镜像并在真机运行（R30 未改 GUI C 源码）；遗留 P2-1（`state=rebooting` 字段/host C 单测缺失）与 P2-7（`|` 转义需 GUI 解析侧对称修改） |
+| GUI | ✅ **R32 GUI v3 重写**（LVGL 8.3，1080×1920 扁平 Metro，首页 + 4 二级页，深/浅色，中/英，触控目标 ≥88×88 审计 575 目标 0 违规，无 ADB，ctl v3 异步后端，真实分区容量）；host 测试 launcher **37/37**、`probe` **171 PASS / 0 FAIL**、`shell-probe` **293 PASS/ok**、`ctl-test` **26 + 71**；R32 GUI 二进制 2,891,432 B / md5 `66370ae7e3b42f32d8d0750329ad0d1e`（不提交）。此前 R18–R30 Android 10 5-tab GUI（launcher 37/37、`probe` 30 PASS、`shell-probe` 226 项、P2-1/P2-7）保留为 [docs/gui-design.md](docs/gui-design.md) 历史 |
+| Web 控制台（R32） | ✅ `netrec-web`（8080，C11/POSIX，同源静态页 + HTTP API，HttpOnly PIN cookie，锁/423，上传 cache/ram，流式备份一次性 token，日志/dmesg 脱敏）；host `test-web.sh` **352 passed**；真机验证上传、刷写、5 GiB system 流式备份、恢复、日志、设置、锁、1024 布局、Wi-Fi 重启遮罩与自动重登 |
 | 回滚安全网 | ✅ `/init` 监督 180 s 未联网自动清 misc BCB + `reboot -f` 回 Android（R27/R28；旧镜像 `7a468df2…` 与新镜像均验证，新镜像实测约 237 s），镜像内看门狗 240 s（`NETREC_TIMEOUT=240`）兜底；在线 = `ONLINE` 标记或 wlan0 associated + 可用 IPv4 + sshd；`tools/flash-recovery.sh`/`tools/remote/flash-partition.sh` 默认 dry-run，需 `--execute` 且写前要求原分区备份 + 回读校验；`tools/verify-recovery.sh` 为只读校验（无 `--execute`），支持 `VERIFY_PROFILE=nura`（R27；host-only PASS=14 WARN=0 FAIL=0 SKIP=1） |
 | 远程刷机端到端 | 🟡 `tools/remote/**` 已就绪（传文件/校验/分区发现/回读/自动回滚，R24 审阅修复后离线自测 72 用例：`--dry-run` 互斥、回滚源截断校验、流式 dd 失败传播、dd 输出 fixture、覆盖冲突拒绝），真实 ROM 全流程刷写在快照时尚未执行 |
-| GUI 刷写页真机联调 | 🟡 部分页面为 host mock/截图验证，真机端到端待继续 |
+| GUI v3 / Web 真机联调（R32） | ✅ 最终 R32 镜像真机验证：Web 全流程 + GUI 真实 fb 截图 + GUI/Web 锁同步 + Wi-Fi 2.4G↔5G 重启切换 + 坏 profile 隔离 + 3 GiB RAM 上传 + system 流式备份；真实写入仅 recovery 分区（boot/system 验证门控、试运行、取消与互斥） |
 
 > 说明：R19 的 6 位码是**临时便利凭据**（仅局域网、空间 1e6、无速率限制、每次启动即换）；
 > 公钥仍是强通道。R23 起构建期**不再写任何固定兜底密码**（`/etc/shadow` 直接写 `root:*`），
@@ -118,39 +167,47 @@ BCB 写入或重启失败，不碰 supplicant，继续 180 s 回退。`netrec_mi
 #   --no-reproducible    关闭逐字节可复现
 #   --selftest           只跑构建脚本 host 自检（不构建镜像）
 # 环境变量：
-#   NETREC_GUI_BIN=FILE  指定 aarch64 netrec-gui 二进制（默认 tools/nura/netrec-gui；
-#                        干净公开 clone 不含二进制，可先 gui/build.sh aarch64 再拷入，
-#                        或直接指向构建产物）
+#   NETREC_GUI_BIN=FILE        指定 aarch64 netrec-gui 二进制（默认 tools/nura/netrec-gui；
+#                              干净公开 clone 不含二进制，可先 gui/build.sh aarch64 再拷入，
+#                              或直接指向构建产物）
+#   NETREC_WEB_BIN=FILE        aarch64 netrec-web 二进制（默认 tools/nura/netrec-web-aarch64；
+#                              make -C tools/nura/netrec-web TARGET=aarch64 构建）
+#   NETREC_WEB_STATIC_DIR=DIR  静态前端目录（默认 tools/nura/netrec-web/static）
 ```
 
 输出 `artifacts/nura/netrec-nura.img` 与 `.md5/.sha256/.info.txt/.build.json/...`；
 这些产物都不入 git（`.gitignore` 已排除）。
 
-### 4.2 触屏 GUI（host / aarch64 交叉编译）
+### 4.2 触屏 GUI（host / aarch64 交叉编译）与 Web 控制台
 
 ```sh
 cd gui
 ./tools/fetch-vendor.sh      # 首次：拉 LVGL 8.3.11、lv_font_conv、Noto CJK 字体、
                              # Material Icons、Alpine aarch64 sysroot、lld（不入 git）
 ./build.sh host              # -> bin/netrec-gui-host（gcc + SDL2）
-./build.sh shots             # 14 屏截图（可选，需要 ffmpeg 拼 contact sheet）
+./build.sh shots             # R32 37 场景 + 2 拼图（可选；不提交）
 ./build.sh aarch64           # -> bin/netrec-gui-aarch64（clang + 静态 musl）
 ./build.sh test              # launcher 触摸检测测试（37 用例）
-./build.sh probe             # UI 点击链路冒烟测试（30 PASS）
-./build.sh shell-probe       # backend_shell Wi-Fi/flash 协议与异步轮询测试（226 项）
-./build.sh ctl-test          # R22：只跑 flash/ctl fixture 与两个 ctl host 测试
+./build.sh probe             # UI 点击链路 + 触控目标审计（171 PASS，575 目标 ≥88）
+./build.sh shell-probe       # backend_shell Wi-Fi/flash + 协议测试（293 PASS/ok）
+./build.sh ctl-test          # ctl misc 26 + flash 71（含 fixture 校验）
+
+# Web 控制台 host 构建/测试
+make -C ../tools/nura/netrec-web TARGET=host
+sh ../tools/nura/netrec-web/tests/test-web.sh   # 352 passed
 ```
 
-- host 依赖：`gcc`、`pkg-config`、SDL2 开发包。
+- host 依赖：`gcc`、`pkg-config`、SDL2 开发包；Web 控制台仅需 `gcc`/`make`（无第三方库）。
 - aarch64 依赖：`clang` + Alpine v3.24 musl sysroot（`fetch-vendor.sh` 下载）。
-- aarch64 二进制约 2.02 MB：**R28/R30 构建 = 2,022,560 B，md5
-  `af1c4591b7f5141ee3d2b894c7c58f19`**（R22 为 2,022,496 B / md5
-  `30fe73d514b33bca7ccd7c75f18b34a6`）；拷到 `tools/nura/netrec-gui` 或用
-  `NETREC_GUI_BIN` 指向它。公开仓库不跟踪二进制；最新镜像产物（`8d84dabb…`，源
-  `cc56846`）已内嵌该 R28/R30 二进制。
-- 字体：`gui/src/font/*.c` 是由 `gui/tools/gen-fonts.sh` 从 Noto Sans CJK / Material Icons
-  生成的 C 数组（约 5.8 MB，已提交；R22 后 CJK 子集 286 字符；许可证见 [gui/src/font/README.md](gui/src/font/README.md)）；
-  UI 文案变更后用 `gen-fonts.sh` 重新生成即可。
+- R32 aarch64 GUI 二进制 2,891,432 B（md5 `66370ae7e3b42f32d8d0750329ad0d1e`）；`netrec-web`
+  1,046,112 B（md5 `9f9d22bc489cf8f0ba66910984f6e415`）。拷到 `tools/nura/netrec-gui` /
+  `tools/nura/netrec-web-aarch64`，或用 `NETREC_GUI_BIN` / `NETREC_WEB_BIN` 指向它。公开仓库不
+  跟踪二进制与 R32 镜像（18,817,024 B，md5 `c5a5e36a0a942758188445a78ce13dbc`）；R32 镜像已内嵌
+  上述两个二进制。此前 R28/R30 GUI 二进制为 2,022,560 B / md5
+  `af1c4591b7f5141ee3d2b894c7c58f19`。
+- 字体：`gui/src/font/*.c` 是 12 个由 `gui/tools/gen-fonts.sh` 从 Noto Sans CJK / Material Icons
+  生成的 C 数组（约 9.7 MB，已提交；R32 非 ASCII UI 字符子集 388 + 图标 39；许可证见
+  [gui/src/font/README.md](gui/src/font/README.md)）；UI 文案变更后用 `gen-fonts.sh` 重新生成即可。
 
 ### 4.3 刷写前置
 
@@ -172,18 +229,24 @@ git ls-files | wc -l
 ./tools/build-nura-recovery.sh --src ~/mi6-src
 VERIFY_PROFILE=nura ./tools/verify-recovery.sh --skip-device --image artifacts/nura/netrec-nura.img
 
-# 2) GUI host 演示与截图
+# 2) GUI host 演示与截图（需要 vendor + SDL2；公开仓库不提供）
 cd gui && ./tools/fetch-vendor.sh && ./build.sh host && ./build.sh shots
 
 # 3) 主机侧单元测试（不连手机）
-./tools/nura/selftest-host.sh                 # 需要已构建镜像（当前 firmware-free 镜像 49/49）
+./tools/nura/selftest-host.sh                 # 需要已构建镜像（R32 镜像 53/53）
+./tools/nura/tests/test-ctl-v3.sh             # R32 ctl v3 协议/锁/备份/恢复/日志（433 用例）
+sh gui/tests/test-ctl-flash.sh                # ctl 刷写 host 测试（71 用例）
+sh gui/tests/test-ctl-misc.sh                 # ctl 杂项 host 测试（26 用例）
 ./tools/nura/tests/test-wifi.sh               # R17/R28/R30 Wi-Fi 后端/ctl 协议（33 用例）
-./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（17 用例；SKIP 不计 PASS）
-./tools/nura/tests/test-runtime.sh            # R27/R28/R30：在线判定/监督/回退/saved profile（23 用例）
-./tools/nura/tests/test-build-script.sh       # R23：冷缓存 fixture 构建、预检、git 安全元数据（6 用例）
+./tools/nura/tests/test-ssh.sh                # R19 6 位码/sshd/shadow/status 单测（SKIP 不计 PASS）
+./tools/nura/tests/test-runtime.sh            # R27/R28/R30：在线判定/监督/回退/saved profile（23 用例；脱离会话运行）
+./tools/nura/tests/test-build-script.sh       # R23：冷缓存 fixture 构建、预检、git 安全元数据（8 用例）
 ./tools/build-nura-recovery.sh --selftest     # R23：构建脚本 host 自检（12 项，不构建镜像）
+./tools/nura/netrec-web/tests/test-web.sh     # R32 Web 控制台 host 套件（352 用例；自动构建 host 二进制）
 ./tools/remote/selftest.sh                    # 远程刷写工具离线自测（fake 设备，72 用例）
 ./tools/remote/test-ssh-parallel.sh           # R19 并行会话工具单测（13 用例）
+# GUI（需 fetch-vendor.sh）：./build.sh test（37）、probe（171 PASS / 575 目标 0 违规）、
+#   shell-probe（293）、ctl-test（26+71）
 ```
 
 ## 6. 刷写与回滚（高风险，先读文档再动手）
@@ -222,7 +285,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 ├── README.md                  # 英文完整版（默认显示）
 ├── README.zh-CN.md            # 本文件（中文完整版）
 ├── DESCRIPTION.txt            # GitHub 仓库描述（一行英文）
-├── AUDIT.md                   # R20 公开导出审计（移除清单/敏感信息复查/构建前置；审阅修复计数）
+├── AUDIT.md                   # 公开导出审计（移除清单/敏感信息复查/构建前置；R32 计数）
 ├── LICENSE                    # MIT
 ├── docs/                      # 设计与工程笔记（已 sanitized）
 │   ├── nura-recovery.md       #   Nura recovery 镜像：组成/构建/真机验证
@@ -231,7 +294,8 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 │   ├── recovery-workflow.md   #   远程工具链与端到端流程
 │   ├── flash-rollback.md      #   刷写/回滚安全
 │   ├── wifi-*.md              #   Wi-Fi 栈、加载、GUI 协议
-│   ├── gui-design.md          #   触屏 GUI 设计与构建
+│   ├── gui-design.md          #   触屏 GUI 设计与构建（R14–R30 历史）
+│   ├── gui-v3.md              #   R32 GUI v3 + Web 控制台 + ctl/锁/init/构建/测试
 │   ├── build-pipeline.md      #   bootimg/cpio/注入流水线
 │   ├── mainline-*.md          #   主线内核/发行版路线调研
 │   └── ...
@@ -247,6 +311,7 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
     ├── bootimg.py, cpio_newc.py, inject-netrec.py, prepare-payload.py
     ├── flash-recovery.sh, verify-recovery.sh, recover-orig.sh, nura-test.sh
     ├── nura/                  #   镜像内 init 与 netrec-* 脚本（含 netrec-ssh.sh）、ctl、host 自测
+    │   └── netrec-web/        #   R32 Web 控制台（C11/POSIX、静态前端、host 测试）
     └── remote/                #   SSH/HTTP 传输、分区刷写、日志收集、dev loop、ssh-parallel
 ```
 
@@ -258,8 +323,9 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   [docs/nura-preaudit.md](docs/nura-preaudit.md)
 - 网络栈： [docs/wifi-stack.md](docs/wifi-stack.md)、[docs/wifi-loading.md](docs/wifi-loading.md)、
   [docs/modem-chain.md](docs/modem-chain.md)（modem/PIL 启动）
-- GUI： [docs/gui-design.md](docs/gui-design.md)、[docs/wifi-gui.md](docs/wifi-gui.md)、
-  [gui/README.md](gui/README.md)
+- GUI： [docs/gui-v3.md](docs/gui-v3.md)（R32 GUI v3 + Web 控制台）、
+  [docs/gui-design.md](docs/gui-design.md)（R14–R30 历史）、[docs/wifi-gui.md](docs/wifi-gui.md)、
+  [gui/README.md](gui/README.md)、[tools/nura/netrec-web/README.md](tools/nura/netrec-web/README.md)
 - SSH： [docs/ssh-auth.md](docs/ssh-auth.md)（R19 6 位随机登录码/公钥/并行会话）
 - 安全与事故： [docs/flash-rollback.md](docs/flash-rollback.md)、
   [docs/incident-wlan-wedge.md](docs/incident-wlan-wedge.md)、[docs/rescue-channel.md](docs/rescue-channel.md)
@@ -295,9 +361,18 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
   真机 AP 验证**；WEP 仍为 best-effort。`netrec_misc_dev()` 末尾 fallback 仅做 4 MiB
   校验，唯一性语义覆盖标准路径与 cache-LUN/sysfs 扫描。详见
   [docs/wifi-gui.md](docs/wifi-gui.md) §8 与 §10。
-- 公开仓库**不含 recovery 镜像、GUI 二进制和 `recon/`**。最新镜像产物（源 `cc56846`，
-  **17,960,960 B**，md5 `8d84dabb7c0789837a1e0135907b5e08`）内嵌 R28/R30 GUI 二进制
-  （`af1c4591…`，2,022,560 B），已于 2026-12-17 真机验证；两者均未提交。
+- 公开仓库**不含 recovery 镜像、GUI/Web 二进制、实现截图和 `recon/`**。最新 R32 镜像产物
+  （源 `c38a527`，**18,817,024 B**，version `r32-gui-v3`，md5
+  `c5a5e36a0a942758188445a78ce13dbc`）内嵌 R32 GUI（2,891,432 B）与 `netrec-web`
+  （1,046,112 B），已于 2026-12-19 真机验证；均未提交。此前 R30 镜像（源 `cc56846`，
+  17,960,960 B，md5 `8d84dabb7c0789837a1e0135907b5e08`，GUI `af1c4591…`）记录在
+  [docs/wifi-gui.md](docs/wifi-gui.md) §10。
+- **R32 Web/GUI 限制**：Web 控制台仅局域网明文 HTTP（无 TLS），每响应 `Connection: close`，拒绝
+  `Transfer-Encoding: chunked` 上传；流式备份 token 一次性且 300 秒有效、不支持断点续传。`/images`
+  为 4 GiB tmpfs（重启清空），上传上限 4 GiB 且预留 256 MiB，因此完整 5 GiB raw `system` 镜像不能经
+  Web/RAM 暂存后刷写（请使用 system 流式备份到电脑）。离线启动时钟停留在内核默认 1970，直到 NTP
+  成功；`favicon.ico` 为 404。R32 真机真实写入仅触碰 recovery 分区；boot/system 验证了 image-check、
+  审核、危险确认门控、试运行、取消与互斥（真实写入路径由 host 测试覆盖）。
 - GUI/后端遗留（P2-1/P2-7）：GUI 仍用 `state=connecting` + `reboot=1`（未新增
   `state=rebooting`，无 host C 单测；R30 未重编 GUI）；`|` 行协议仍不做转义，支持含
   `|` 的 SSID 需要 GUI 解析侧对称解析。
@@ -309,9 +384,12 @@ ssh -i ~/.ssh/id_ed25519 root@192.168.2.240 'netrec-ctl status | grep -E "ssh_up
 
 ## 10. 2026-12-17 审阅修复记录
 
-针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成并在源仓库提交为 `90cf654`，随后随源码同步提交带入本公开仓库；文档与工具修复在三个 `docs:` 提交中（R25）。之后的 **R27/R28 Wi-Fi 恢复加固**（源 `30de8bf`、`74ee457`）同步在 `8e01c2b`，**R30**（源 `d587983` + `cc56846`）同步在 **`422291b`**，文档/README/AUDIT 在 R29/R30 docs 提交（HEAD）更新。
+针对外部代码审阅（`netrec-review.md`，2026-12-17）的修复。代码/脚本修复由私有源仓库的 R22（GUI/ctl）、R23（运行时/构建）、R24（远程/刷写）完成并在源仓库提交为 `90cf654`，随后随源码同步提交带入本公开仓库；文档与工具修复在三个 `docs:` 提交中（R25）。之后的 **R27/R28 Wi-Fi 恢复加固**（源 `30de8bf`、`74ee457`）同步在 `8e01c2b`，**R30**（源 `d587983` + `cc56846`）同步在 **`422291b`**，文档/README/AUDIT 在 R29/R30 docs 提交更新。**R32**（源 `c38a527`：GUI v3 设备重写 + `netrec-web` Web 控制台 + ctl/锁/init/NTP/tmpfs/分区修复）同步在 **`R32_SYNC_SHA`**，随后是本次 docs/README/AUDIT 更新与回填 SHA 的跟进提交；见 §10.1（R27/R28/R30）与 §10.2（R32）。
 
-> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）；源码同步 / 审阅修复提交 = **`7db0159`**（源仓库 R22–R25 修复 = `90cf654`；最后一个 commit 仅回填该 SHA 以保证引用可达）。R29 源码同步提交 = **`8e01c2b`**（源 `30de8bf` + `74ee457`；25 个文件：21 修改 + 4 新 fixture）；R30 源码同步提交 = **`422291b`**（6 修改 + 新增 `tests/fixtures/bin/sync`；源 `d587983`/`cc56846`）；R29/R30 docs 提交 = HEAD。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数已更新到当前实际值（`190` 文件 / `11` commits）。
+> commit 指代：R25 的 docs/README 提交为 `git log` 中 `0176249` 之后的三个 `docs:` 提交（`9472dfd`、`0d2feb4`、`08747f6`）；源码同步 / 审阅修复提交 = **`7db0159`**（源仓库 R22–R25 修复 = `90cf654`；最后一个 commit 仅回填该 SHA 以保证引用可达）。R29 源码同步提交 = **`8e01c2b`**（源 `30de8bf` + `74ee457`；25 个文件：21 修改 + 4 新 fixture）；R30 源码同步提交 = **`422291b`**（6 修改 + 新增 `tests/fixtures/bin/sync`；源 `d587983`/`cc56846`）；R29/R30 docs 提交 = `07b8da2`。R32 源码同步提交 = **`R32_SYNC_SHA`**（源
+`c38a527`，GUI v3 / R32：42 个新文件 + 40 个修改的代码/脚本，另含文档/README/AUDIT 更新）；最后一个
+commit 仅回填该 SHA 以保证引用可达。下表文件清单列出每个条目的改动路径；[AUDIT.md](AUDIT.md) 的文件数
+已更新到当前实际值（`232` 文件 / `13` commits）。
 
 ### P0
 
@@ -393,6 +471,20 @@ BCB + 重启，下次开机按默认配置一次关联成功（无固件崩溃�
 运行 GUI 二进制为 `af1c4591…`（2,022,560 B）。遗留限制：GUI P2-1（`reboot=1` 短暂状态、
 无 host C 单测）与 P2-7（`|` 协议转义需 GUI 对称解析）；`netrec_misc_dev` 末尾 fallback
 仅 4 MiB 校验；WPA3-SAE 未经真机 AP 验证（experimental）。
+
+### 10.2 R32 GUI v3 / Web 控制台后续（2026-12-19）
+
+同步自源仓库 `c38a527`（私有 GUI v3 分支 `8068c20`..`c38a527`），源码同步提交为 **`R32_SYNC_SHA`**；
+完整范围与脱敏见 [AUDIT.md](AUDIT.md) §2.4 与 [docs/gui-v3.md](docs/gui-v3.md)。
+
+| 领域 | 改动 | 主要文件 |
+|---|---|---|
+| ctl v3 | 新增 `version`、`image-check`、`image-delete`、`backup-list/start/status/cancel/verify/delete/stream-read`、`restore-check/start/status/cancel`、`op-status`、`lock-info`、`log-list`、`log-read`、`dmesg-summary`、`ui-prefs*`；`status` 增加 version/build/git、SSH 端口、`web_up`/`web_port`、锁字段、`part_*_{dev,size}`；共享 `lock.d`/`lock.info`；流式备份一次性 token；`file_size_bytes()` 与 `printf "%.0f"` 尺寸修复 | `gui/scripts/netrec-ctl.sh`、`tools/nura/gui-netrec-ctl.sh`、`tools/nura/tests/test-ctl-v3.sh`、`gui/tests/{test-ctl-flash,test-ctl-misc}.sh` |
+| Web 服务 | 新增 `netrec-web`（8080，C11/POSIX）：6 位连接码会话 cookie、失败限速、同源校验、静态前端，status/version/wifi/images(上传/下载/删除)/flash/backups(流式)/restore/logs/dmesg/prefs/reboot API，423 锁对象，`/api/status.partitions`，上传 cache/ram 空间校验 | `tools/nura/netrec-web/**` |
+| 设备端 GUI v3 | 重写 LVGL GUI：1080×1920 扁平 Metro、首页 + 4 二级页、深/浅色、中/英、≥88×88 触控目标、ctl v3 异步后端、真实分区容量、顶栏锁状态、mock 场景与 probe/shell-probe 测试；12 个字体 C（新增 3 个）与图标映射 | `gui/**`（不含 vendor/bin/build） |
+| 运行时 / init | `/images` 4 GiB tmpfs；后台 NTP 同步（`ntp.aliyun.com`、`pool.ntp.org`）；`stage 9` 启动并守护 Web 控制台；sysfs `PARTNAME` 分区解析；真实 boot/recovery 64 MiB / system 5 GiB | `tools/nura/init`、ctl 脚本、`gui/src/**`、`netrec-web/api.c` |
+| 构建集成 | 新增必需输入 `netrec-web-aarch64`（或 `NETREC_WEB_BIN`）、`netrec-web/static`（或 `NETREC_WEB_STATIC_DIR`）、`netrec-gui`（或 `NETREC_GUI_BIN`）；安装 `/usr/bin/netrec-web` 与 `/usr/share/netrec-web/`；构建报告 `web` 区块；selftest/build-script 测试扩展 | `tools/build-nura-recovery.sh`、`tools/nura/selftest-host.sh`、`tools/nura/tests/test-build-script.sh` |
+| 文档/测试 | 新增 `docs/gui-v3.md`；更新 README/README.zh-CN/AUDIT、`docs/gui-design.md`、`docs/nura-recovery.md`、`docs/wifi-gui.md`、`docs/flash-rollback.md`、`docs/recovery-workflow.md`、`gui/README.md`、`netrec-web/README.md`；host 计数 433/71/26/33/16+1/8/23/352，GUI 37/171 PASS（575 目标 0 违规）/293/26+71，selftest-host 53/53 | 文档 + 测试 |
 
 ---
 

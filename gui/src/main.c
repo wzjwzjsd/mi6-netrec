@@ -1,5 +1,5 @@
 /*
- * main.c — Mi 6 net-recovery GUI entry point.
+ * main.c — Nura Recovery GUI (v3) entry point.
  *
  * Modes:
  *   normal        interactive GUI (SDL on the host, fbdev/evdev on device)
@@ -38,7 +38,7 @@ static void on_signal(int sig)
 
 static void usage(const char *argv0)
 {
-    printf("Mi 6 net-recovery GUI %s\n", S_APP_VERSION);
+    printf("Nura Recovery GUI %s\n", S_APP_VERSION);
     printf("usage: %s [options]\n", argv0);
     printf("  --backend mock|shell   backend (default: %s)\n",
 #ifdef NETREC_TARGET_DEVICE
@@ -68,58 +68,112 @@ typedef struct {
 } shot_spec_t;
 
 static const shot_spec_t g_shots[] = {
-    { 0, NETREC_SCREEN_STATUS,   "01-diagnostics" },
-    { 1, NETREC_SCREEN_IMAGES,   "02-images" },
-    { 2, NETREC_SCREEN_FLASH,    "03-flash-progress" },
-    { 3, NETREC_SCREEN_RESTORE,  "04-restore" },
-    { 4, NETREC_SCREEN_SETTINGS, "05-settings" },
-    { 5, NETREC_SCREEN_FLASH,    "06-flash-confirm" },
-    { 6, NETREC_SCREEN_FLASH,    "07-flash-done" },
-    { 7, NETREC_SCREEN_FLASH,    "08-flash-error" },
-    { 8, NETREC_SCREEN_WIFI,     "09-wifi-scanning" },
-    { 9, NETREC_SCREEN_WIFI,     "10-wifi-list" },
-    { 10, NETREC_SCREEN_WIFI,    "11-wifi-password" },
-    { 11, NETREC_SCREEN_WIFI,    "12-wifi-connecting" },
-    { 12, NETREC_SCREEN_WIFI,    "13-wifi-connected" },
-    { 13, NETREC_SCREEN_WIFI,    "14-wifi-error" },
+    { SC_HOME,                  NETREC_SCREEN_HOME,     "01-home" },
+    { SC_CONNECT,               NETREC_SCREEN_CONNECT,  "02-connect" },
+    { SC_WIFI_PASSWORD,         NETREC_SCREEN_CONNECT,  "03-wifi-password" },
+    { SC_WIFI_SWITCH_DLG,       NETREC_SCREEN_CONNECT,  "04-wifi-switch-confirm" },
+    { SC_WIFI_DISCONNECT_DLG,   NETREC_SCREEN_CONNECT,  "05-wifi-disconnect-confirm" },
+    { SC_PC_TRANSFER_DLG,       NETREC_SCREEN_CONNECT,  "06-pc-transfer" },
+    { SC_FLASH_LIST,            NETREC_SCREEN_FLASH,    "07-flash-list" },
+    { SC_FLASH_REVIEW,          NETREC_SCREEN_FLASH,    "08-flash-review" },
+    { SC_FLASH_CONFIRM_DLG,     NETREC_SCREEN_FLASH,    "09-flash-confirm" },
+    { SC_FLASH_DANGER_DLG,      NETREC_SCREEN_FLASH,    "10-flash-danger" },
+    { SC_FLASH_PROGRESS,        NETREC_SCREEN_FLASH,    "11-flash-progress" },
+    { SC_FLASH_RESULT_OK,       NETREC_SCREEN_FLASH,    "12-flash-result-ok" },
+    { SC_FLASH_RESULT_FAIL,     NETREC_SCREEN_FLASH,    "13-flash-result-fail" },
+    { SC_FLASH_RESULT_CANCEL,   NETREC_SCREEN_FLASH,    "14-flash-result-cancel" },
+    { SC_BACKUP_MAIN,           NETREC_SCREEN_BACKUP,   "15-backup-main" },
+    { SC_BACKUP_STREAM_OFFER,   NETREC_SCREEN_BACKUP,   "16-backup-stream-offer" },
+    { SC_BACKUP_RESTORE_REVIEW, NETREC_SCREEN_BACKUP,   "17-restore-review" },
+    { SC_RESTORE_CONFIRM_DLG,   NETREC_SCREEN_BACKUP,   "18-restore-confirm" },
+    { SC_RESTORE_DANGER_DLG,    NETREC_SCREEN_BACKUP,   "19-restore-danger" },
+    { SC_BACKUP_PROGRESS,       NETREC_SCREEN_BACKUP,   "20-backup-progress" },
+    { SC_BACKUP_RESULT_OK,      NETREC_SCREEN_BACKUP,   "21-backup-result-ok" },
+    { SC_RESTORE_PROGRESS,      NETREC_SCREEN_BACKUP,   "22-restore-progress" },
+    { SC_RESTORE_RESULT_OK,     NETREC_SCREEN_BACKUP,   "23-restore-result-ok" },
+    { SC_SETTINGS,              NETREC_SCREEN_SETTINGS, "24-settings" },
+    { SC_SETTINGS_LOGS_FLASH,   NETREC_SCREEN_SETTINGS, "25-settings-logs-flash" },
+    { SC_REBOOT_DLG,            NETREC_SCREEN_HOME,     "26-reboot-confirm" },
+    { SC_HOME_INFO_DLG,         NETREC_SCREEN_HOME,     "27-home-info" },
+    { SC_FLASH_MODE_INFO_DLG,   NETREC_SCREEN_FLASH,    "28-flash-mode-info" },
+    { SC_UPLOAD_INFO_DLG,       NETREC_SCREEN_FLASH,    "29-upload-info" },
+    { SC_STREAM_INFO_DLG,       NETREC_SCREEN_BACKUP,   "30-stream-info" },
+    { SC_PREPARE_DLG,           NETREC_SCREEN_BACKUP,   "31-prepare-backup" },
+    { SC_BACKUP_DELETE_DLG,     NETREC_SCREEN_BACKUP,   "32-backup-delete" },
+    { SC_BACKUP_OVERWRITE_DLG,  NETREC_SCREEN_BACKUP,   "33-backup-overwrite" },
+    { SC_RESTORE_RESULT_FAIL,   NETREC_SCREEN_BACKUP,   "34-restore-result-fail" },
+    { SC_LOCK_BUSY,             NETREC_SCREEN_FLASH,    "35-lock-busy" },
+    { SC_HOME_LIGHT_EN,         NETREC_SCREEN_HOME,     "36-home-light-en" },
+    { SC_DIAG_LOGS_DLG,         NETREC_SCREEN_SETTINGS, "37-diag-logs" },
 };
 #define SHOT_COUNT ((int)(sizeof(g_shots) / sizeof(g_shots[0])))
 
 static void print_state(const netrec_state_t *st)
 {
     char size_str[32];
-    printf("mode=%s device=%s kernel=%s\n", st->mode, st->device, st->kernel);
-    printf("backend=%s target=%s (%s) images_dir=%s\n", st->backend_name,
-           st->target_part, st->target_dev, st->images_dir);
+    printf("mode=%s device=%s kernel=%s version=%s build=%s git=%s\n",
+           st->mode, st->device, st->kernel, st->version, st->build, st->git);
+    printf("backend=%s target=%s (%s) images_dir=%s backup_dir=%s\n",
+           st->backend_name, st->target_part, st->target_dev, st->images_dir,
+           st->backup_dir);
     printf("wifi=%s ssid=%s ip=%s gw=%s iface=%s signal=%d\n",
            netrec_wifi_name(st->wifi), st->ssid, st->ip, st->gateway,
            st->iface, st->wifi_signal);
-    printf("ssh_up=%d (%d) adb_up=%d (%d) rollback_available=%d name=%s md5=%s\n",
-           st->ssh_up, st->ssh_port, st->adb_up, st->adb_port,
+    printf("ssh_up=%d (%s) web_up=%d (%d) code=%s rollback_available=%d name=%s md5=%s\n",
+           st->ssh_up, st->ssh_ports, st->web_up, st->web_port, st->ssh_code,
            st->rollback_available, st->rollback_name, st->rollback_md5);
-    printf("flash=%s pct=%d image=%s written=%llu total=%llu speed=%.0f dryrun=%d\n",
+    printf("lock=%s owner=%s op=%s opid=%s msg=%s\n",
+           st->lock, st->lock_owner, st->lock_op, st->lock_opid,
+           st->lock_message);
+    printf("prefs theme=%s lang=%s free_space=%llu cache_free=%llu images=%d backups=%d\n",
+           st->pref_theme, st->pref_lang,
+           (unsigned long long)st->free_space,
+           (unsigned long long)st->cache_free, st->images_count,
+           st->backups_count);
+    printf("stock_backup=%d name=%s source=%s md5=%s\n",
+           st->stock_backup, st->stock_backup_name, st->stock_backup_source,
+           st->stock_backup_md5);
+    printf("flash=%s pct=%d image=%s target=%s written=%llu total=%llu speed=%.0f dryrun=%d verified=%d err=%s\n",
            netrec_flash_name(st->flash), st->flash_percent, st->flash_image,
-           (unsigned long long)st->flash_written,
+           st->flash_target, (unsigned long long)st->flash_written,
            (unsigned long long)st->flash_total, st->flash_speed_bps,
-           st->flash_dryrun);
+           st->flash_dryrun, st->flash_verified, st->flash_error);
     printf("wifi_scan: scanning=%d done=%d failed=%d aps=%d count=%d "
-           "connecting=%d target=%s error=%s\n",
+           "connecting=%d rebooting=%d target=%s error=%s\n",
            st->wifi_scanning, st->wifi_scan_done, st->wifi_scan_failed,
            st->wifi_ap_count, st->wifi_scan_count, st->wifi_connecting,
-           st->wifi_target_ssid, st->wifi_error);
+           st->wifi_rebooting, st->wifi_target_ssid, st->wifi_error);
     for (int i = 0; i < st->wifi_ap_count; i++)
         printf("  ap[%d] %s dbm=%d pct=%d sec=%s freq=%d conn=%d\n", i,
                st->wifi_aps[i].ssid, st->wifi_aps[i].dbm,
                st->wifi_aps[i].pct, st->wifi_aps[i].security,
                st->wifi_aps[i].freq, st->wifi_aps[i].connected);
-    printf("images=%d selected=%d\n", st->image_count, st->image_selected);
+    printf("images=%d selected=%d target=%s\n", st->image_count,
+           st->image_selected, st->image_target);
     for (int i = 0; i < st->image_count; i++) {
         netrec_fmt_size(st->images[i].size, size_str, sizeof(size_str));
         printf("  [%d] %s  %s  md5=%s  %s\n", i, st->images[i].name, size_str,
                st->images[i].md5_known ? st->images[i].md5 : "(none)",
                st->images[i].path);
     }
-    printf("log_tail:\n%s\n", st->log_tail);
+    printf("backup_op state=%d pct=%d dest=%s part=%s name=%s msg=%s err=%s\n",
+           st->backup_state, st->backup_percent, st->backup_dest,
+           st->backup_partition, st->backup_name, st->backup_msg,
+           st->backup_error);
+    printf("restore_op state=%d pct=%d part=%s name=%s msg=%s err=%s\n",
+           st->restore_state, st->restore_percent, st->restore_partition,
+           st->restore_name, st->restore_msg, st->restore_error);
+    for (int i = 0; i < st->backup_count; i++) {
+        netrec_fmt_size(st->backups[i].size, size_str, sizeof(size_str));
+        printf("  backup[%d] %s  %s  %s  md5=%s  stock=%d  %s\n", i,
+               st->backups[i].name, st->backups[i].partition, size_str,
+               st->backups[i].md5, st->backups[i].stock,
+               st->backups[i].source);
+    }
+    printf("log(%s):\n%s\n", st->log_current, st->log_text);
+    if (st->action_error[0])
+        printf("action_error=%s token=%s\n", st->action_error,
+               st->action_error_token);
 }
 
 int main(int argc, char **argv)
@@ -288,10 +342,10 @@ int main(int argc, char **argv)
                 continue;
             backend_mock_scenario(be, &st, g_shots[i].scenario);
             int scr = force_screen >= 0 ? force_screen : g_shots[i].screen;
-            ui_set_screen(ui, scr);
+            ui_demo_scenario(ui, g_shots[i].scenario);
+            if (force_screen >= 0)
+                ui_set_screen(ui, scr);
             ui_refresh(ui);
-            if (g_shots[i].scenario == 10)
-                ui_wifi_demo_password(ui, "Xiaomi_5G");
             lv_obj_invalidate(lv_scr_act());
             ui_render_frames(ui, 4);
             snprintf(path, sizeof(path), "%s/%s.bmp", shot_dir, g_shots[i].name);

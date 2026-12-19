@@ -14,7 +14,7 @@
 > WPA3→`SAE`+`ieee80211w=2`，WPA2/WPA3→`WPA-PSK SAE`+`ieee80211w=1`；监督计时用墙钟 elapsed。
 > 原因：运行中重启 supplicant、动态 `add_network/select_network`、`ip link set wlan0 down`
 > 会让 WCN3990/ath10k 固件崩溃（`ath10k_snoc: firmware crashed!` + WMI `-108`），网络不可恢复。
-> 真机证据、最新镜像与遗留限制见 §10。
+> 真机证据、最新镜像与遗留限制见 §10；R32 新增 Web 控制台交互见 §11（R30 设备侧规则不变）。
 
 ## 1. 范围与文件
 
@@ -760,3 +760,21 @@ recovery 重启后新 GUI 读取实际状态显示新 SSID/IP（新镜像内嵌 
   GUI 源码/二进制）；P2-7 行协议 `|` 转义需 GUI 侧对称解析；`netrec_misc_dev` fallback
   末尾仅 4 MiB 校验（唯一性语义见 §4.5/§8.14）；WPA3 未经真机 AP 验证（建议标注
   experimental）；host fixtures 只验证命令序列，不等同真机固件验证。
+
+## 11. R32 Web 控制台 Wi-Fi 交互与双端锁（2026-12-19）
+
+R32 的设备侧 Wi-Fi 库/协议/铁律与 R30 完全相同（同 SSID 即时；不同 SSID 或断开 = 保存 profile +
+misc `boot-recovery` + 重启恢复；不 kill/restart supplicant、不动态切网）。新增 Web 控制台
+（`netrec-web`，8080）与设备端 GUI v3 共用同一个 `netrec-ctl.sh` 与操作锁：
+
+- **Web 切换/断开**：当目标 SSID 与当前不同或用户选择断开时，前端在**发出请求之前**先显示
+  “正在重启设备…”遮罩（含“前往登录”入口，并按 2.5 s 间隔探测会话），随后再调用
+  `POST /api/wifi/connect` / `POST /api/wifi/disconnect`。设备约 20 余秒后恢复并生成新的 6 位连接码，
+  旧会话失效，页面自动跳转登录页。**同 SSID 连接仍即时成功**，不显示重启遮罩。
+- **设备/Web 双端锁**：`wifi-connect`、`wifi-disconnect`、`reboot` 与其他写操作一样先检查 ctl 操作锁；
+  Web 端锁忙返回 HTTP 423 + lock 对象并禁用操作；GUI 顶栏状态胶囊在任何页面显示占用方/提示。
+- **R32 相关测试**：`tools/nura/netrec-web/tests/test-web.sh` **352 passed**（含 Wi-Fi 状态/扫描/
+  连接/断开确认、锁忙 423、日志不含 PIN/PSK/token）；`tools/nura/tests/test-wifi.sh` 仍为
+  **33/33**；`tools/nura/tests/test-runtime.sh` **23/23**（隔离运行）。
+- **Web/GUI 限制**：HTTP 明文仅限可信局域网；Web 登录失败 5 次/IP 冷却 30 秒；会话 30 分钟空闲过期；
+  不含 TLS。实现截图、镜像与二进制不随公开仓库发布。
