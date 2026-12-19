@@ -11,7 +11,7 @@
 > 4 个新测试 fixture）、**`422291b`**（R30 源 `d587983`/`cc56846`；6 个修改 + 新 fake
 > `sync` fixture），以及 R29/R30 文档/README/AUDIT 更新（docs commit `07b8da2`）→ 共
 > **11 个 commit / 190 个文件**。**R32 GUI v3**（2026-12-19，源仓库 `c38a527`）随后同步：
-> 源码+文档提交 **`R32_SYNC_SHA`** 新增 42 个文件、修改 49 个文件，回填 SHA 的跟进提交为
+> 源码+文档提交 **`93bf3bd`** 新增 42 个文件、修改 49 个文件，回填 SHA 的跟进提交为
 > HEAD → 共 **13 个 commit / 232 个文件**。逐条修复清单见
 > [README §10](README.md#10-2026-12-17-review-fixes)。
 > 方式：`git archive` 只读导出 → 移除/脱敏 → `git init` + 三次 commit（无旧历史）；
@@ -29,7 +29,7 @@ source-sync commit **`7db0159`** (R22–R25 code/test fixes committed in the pri
 follow-up. Later R27/R28/R30 hardening is synced in **`8e01c2b`** (source `30de8bf` + `74ee457`;
 25 files: 21 modified + 4 new fixtures) and **`422291b`** (R30 source `d587983`/`cc56846`; 6
 modified files + new fake `sync` fixture), with README/docs/AUDIT aligned in the R29/R30 docs
-commit, then **R32 GUI v3** (source `c38a527`, 2026-12-19) in **`R32_SYNC_SHA`** (42 new text
+commit, then **R32 GUI v3** (source `c38a527`, 2026-12-19) in **`93bf3bd`** (42 new text
 files + 49 modified files: device LVGL GUI rewrite, `netrec-web` Web console, ctl v3/shared
 lock, init `/images` 4 GiB tmpfs + NTP, dynamic sysfs partition resolution, build/test/doc
 updates), plus a SHA-record follow-up. Current state: **13 commits / 232 files**; commit and
@@ -64,7 +64,7 @@ translation.
 |---|---|
 | 源仓库 | `mi6_netrec`（私有开发仓库）；R18 = `bb7aa6e`，R19 = `af3a85a`，R22–R25 审阅修复 = `90cf654`，R27 = `30de8bf`，R28 = `74ee457`，R30 = `d587983`（R30 修复）+ `cc56846`（GUI 二进制/文档元数据），R32 GUI v3 = `c38a527`（含 `8068c20`..`c38a527` 阶段 2 分支） |
 | 导出命令 | 第一次 `git archive bb7aa6e`；R19 增量 = `git diff bb7aa6e af3a85a` 应用到已脱敏树 + 新文件按同一规则脱敏；2026-12-17 源码同步 = 按 `c046afe..90cf654` 的 R22–R25 变更、R27/R28 (`30de8bf`/`74ee457`) 与 R30 (`d587983`) 变更逐文件对照公开版脱敏写入（先 `git show <rev>:<path>` 取源文件，再套用既有脱敏映射；未直接导出 `recon/`、`artifacts/`、`tools/out/`、GUI 二进制） |
-| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件；双语 README 与 `DESCRIPTION.txt`（2 个新文件）；2026-12-17 审阅修复的 docs/README 更新（三个 docs 提交）与 R22–R25 源码/测试/新 fixture（40 个新文件 + 38 个修改文件）；R27/R28 同步（`8e01c2b`，21 修改 + 4 新 fixture）与 R30 同步（`422291b`，6 修改 + 1 新 fake `sync` fixture）；R29/R30 docs 更新；R32 源码+文档同步（`R32_SYNC_SHA`：源 `c38a527`，42 新文件 + 49 修改文件，含设备 GUI v3、netrec-web、ctl v3/共享锁、init/构建/测试/文档） |
+| 含入范围 | R18 HEAD 内源码/脚本/文档/GUI 字体生成数据（156 个文件中的可公开部分）；R19 的 10 个新增/修改文件；双语 README 与 `DESCRIPTION.txt`（2 个新文件）；2026-12-17 审阅修复的 docs/README 更新（三个 docs 提交）与 R22–R25 源码/测试/新 fixture（40 个新文件 + 38 个修改文件）；R27/R28 同步（`8e01c2b`，21 修改 + 4 新 fixture）与 R30 同步（`422291b`，6 修改 + 1 新 fake `sync` fixture）；R29/R30 docs 更新；R32 源码+文档同步（`93bf3bd`：源 `c38a527`，42 新文件 + 49 修改文件，含设备 GUI v3、netrec-web、ctl v3/共享锁、init/构建/测试/文档） |
 | 不含 | `recon/` 证据簿（含 R22–R25/R27–R30/R32 审阅笔记、`r32-public-sync-notes.md`、`gui-v3-realdevice-20261219.md`、`phase2-*.md`、`recon/r30-fixes-report.md`、`full-code-review-20261217.md`、`recon/r22-review-gui-shots/` 与 `recon/gui-v3-impl-shots/`）、`artifacts/` 产物、任何设备镜像/备份/日志/截图/密钥、`tools/out/**`、`docs/plan.md`、`docs/STATUS-20261213.md`、`docs/github-ssh-setup.md`、`tools/github/**`、`gui/vendor|bin|build/**`、`tools/nura/netrec-gui`、`tools/nura/netrec-web-aarch64`、`tools/nura/netrec-web/build/**`（二进制/构建产物） |
 | 历史 | 新仓库 3 个初始 commit（initial + R19 增量 + 双语 README）+ 3 个 R25 docs 提交 + 1 个 R22–R25 源码同步提交 + 1 个 hash 回填跟进提交 + 1 个 R27/R28 同步提交 + 1 个 R30 同步提交 + 1 个 R29/R30 docs 提交 + 1 个 R32 源码+文档提交 + 1 个 R32 hash 回填跟进提交 = 13 个 commit；作者均为 `mi6-netrec <noreply@example.com>`（中性名，与原仓库 `fri` 无关） |
 | 源仓库后续变动 | R22–R25 审阅修复（`90cf654`）、R27/R28（`30de8bf`/`74ee457`）、R30（`d587983`/`cc56846`）与 R32 GUI v3（`c38a527`）均已同步进本仓库；源仓库此后新改动需另行走同一脱敏/审计流程 |
@@ -84,7 +84,7 @@ translation.
 | R27/R28 同步 `8e01c2b` | 源 `30de8bf`（R27）+ `74ee457`（R28）：Wi-Fi 恢复加固、GUI `reboot=1`、launcher DEV_ROOT、verify-recovery nura profile；21 个修改 + 4 个新 fixture（`pidof`、`reboot`、`reboot-wifi.sh`、`wpa_supplicant`） | +4 → 189 |
 | R30 同步 `422291b` | 源 `d587983`/`cc56846`：60s 仅 reassociate、坏 profile `.bad`+BCB+重启、控制字符拒绝、staged profile/BCB 先行、misc sed/白名单+4 MiB、WPA3 SAE、墙钟监督、测试 33/23；6 个修改 + 新 fake `sync` fixture | +1 → 190 |
 | R29/R30 docs 提交 `07b8da2` | README.md/README.zh-CN.md/AUDIT.md、docs/{wifi-gui,nura-recovery,gui-design}.md、gui/README.md 同步 R27/R28/R30 行为、新镜像/ GUI 事实、测试计数 33/23 与审计计数；不增删文件 | +0 → 190 |
-| R32 源码同步+文档 `R32_SYNC_SHA` | 源仓库 `c38a527`：GUI v3 设备重写 + `netrec-web` Web 控制台 + ctl v3/共享锁 + init `/images` tmpfs/NTP + sysfs 分区解析 + 构建/测试/新文档/脱敏；42 个新文件 + 49 个修改文件（40 代码/脚本 + `gui/README.md` + 5 篇 docs + README/README.zh-CN/AUDIT） | +42 → 232 |
+| R32 源码同步+文档 `93bf3bd` | 源仓库 `c38a527`：GUI v3 设备重写 + `netrec-web` Web 控制台 + ctl v3/共享锁 + init `/images` tmpfs/NTP + sysfs 分区解析 + 构建/测试/新文档/脱敏；42 个新文件 + 49 个修改文件（40 代码/脚本 + `gui/README.md` + 5 篇 docs + README/README.zh-CN/AUDIT） | +42 → 232 |
 | R32 hash 回填（第 13 个 commit，HEAD） | 仅把源码同步 commit 的短 SHA 填入 README/README.zh-CN/AUDIT §9 并同步体积数字；不增删文件 | +0 → 232 |
 
 R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`、`tools/nura/netrec-net.sh`、
@@ -246,8 +246,8 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 ## 4. 最终规模与文件类型
 
 - 文件数：**232**（`git ls-files | wc -l`；initial 138 + R19 新增 5 + 双语 README/`DESCRIPTION.txt` 新增 2 + R22–R25 同步新增 40 + R29 同步新增 4 + R30 同步新增 1 + R32 同步新增 42；docs 提交不增删文件；截至 2026-12-19 R32 同步）
-- commit 数：**13**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`7db0159`、`ef37f59`、`8e01c2b`、`422291b`、`07b8da2`、`R32_SYNC_SHA`、R32 hash 回填提交 HEAD）
-- 体积：**工作树约 24 MB**（`du -sh --exclude=.git .`；约 23.3 MB 字节；`.git` 在 R32 提交后约 8 MB 量级，具体以实测为准；其中 `gui/src/font/*.c` 12 个字体 C 约 10.1 MB / 10,106,191 B，R32 新增 3 个字体）
+- commit 数：**13**（`2849c68`、`2318c55`、`0176249`、`9472dfd`、`0d2feb4`、`08747f6`、`7db0159`、`ef37f59`、`8e01c2b`、`422291b`、`07b8da2`、`93bf3bd`、R32 hash 回填提交 HEAD）
+- 体积：**工作树约 22 MB**（`du -sh --exclude=.git .`；21,816,732 B；`.git` 目录约 8.3 MB，含 `.git` 合计约 30 MB；其中 `gui/src/font/*.c` 12 个字体 C 约 10.1 MB / 10,106,191 B，R32 新增 3 个字体）
 - 文件类型：全部为文本（shell/C/Python/Markdown/Makefile/JS/CSS/HTML/JSON/TSV 等）；
   **0 个 ELF/二进制/图片/压缩包**，**0 个镜像/备份/日志/内核模块**。新增的 42 个文件全部为文本（3 个生成字体 C、1 篇文档、1 个 shell 测试、37 个 netrec-web C/静态/测试/说明文件）；带执行位的只有 shell 脚本。
 
@@ -322,9 +322,9 @@ R19 修改的 5 个文件（`tools/build-nura-recovery.sh`、`tools/nura/init`�
 git log --oneline | wc -l          # 13
 git log --format='%h %an <%ae> %s' # 13 行，作者均为 mi6-netrec <noreply@example.com>
 git ls-files | wc -l               # 232
-du -sh --exclude=.git .            # 工作树约 24M
-du -sh .git                        # 约 8M（以实测为准）
-git show --stat --oneline R32_SYNC_SHA  # R32 源码+文档同步：42 新增 + 49 修改 = 91 个文件
+du -sh --exclude=.git .            # 工作树约 22M（21,816,732 B）
+du -sh .git                        # 约 8.3M
+git show --stat --oneline 93bf3bd  # R32 源码+文档同步：42 新增 + 49 修改 = 91 个文件
 git show --stat --oneline HEAD          # R32 hash 回填：README/README.zh-CN/AUDIT（3 个文件）
 
 # 1) 无二进制/镜像/备份/日志/压缩包
@@ -450,7 +450,7 @@ fixture；最新镜像（17,960,960 B，md5 `8d84dabb…`，内嵌 GUI `af1c4591
 
 R32 GUI v3 后续（2026-12-19）：源仓库 `c38a527`（阶段 2：设备端 LVGL GUI 重写、`netrec-web`
 Web 控制台、ctl v3/共享锁、init `/images` 4 GiB tmpfs + NTP、sysfs `PARTNAME` 动态分区解析、
-构建/测试/文档）已同步至公开仓库源码+文档提交 **`R32_SYNC_SHA`**（42 新文件 + 49 修改文件），
+构建/测试/文档）已同步至公开仓库源码+文档提交 **`93bf3bd`**（42 新文件 + 49 修改文件），
 其后一个仅回填该 SHA/体积数字的提交为 HEAD。公开仓库当前规模：**232 个文件 / 13 个 commit**；
 host 计数：ctl-v3 433、ctl-flash 71、ctl-misc 26、wifi 33、ssh 16+1 skip（17/17 with
 busybox）、runtime 23（隔离）、build-script 8、netrec-web 352；GUI（源环境）launcher 37、

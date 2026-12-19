@@ -19,7 +19,7 @@ fixtures). **R30** (source `d587983` R30 fixes + `cc56846` GUI binary/docs metad
 firmware-safe supervision/profile/reboot hardening and tests in **`422291b`**, followed
 by the R29/R30 docs/README/AUDIT update in the docs commit. **R32 GUI v3** (source
 `c38a527`: device LVGL GUI rewrite + `netrec-web` Web console + ctl/lock/init/NTP/tmpfs/
-partition fixes) is synced in **`R32_SYNC_SHA`** (42 new files + 40 modified code/scripts
+partition fixes) is synced in **`93bf3bd`** (42 new files + 40 modified code/scripts
 + docs), followed by this docs/README/AUDIT update and a SHA-record follow-up. Current
 state: **13 commits / 232 files** — see [§10](#10-2026-12-17-review-fixes) and
 [AUDIT.md](AUDIT.md) for exact commit/file counts.
@@ -463,7 +463,7 @@ The later **R27/R28 Wi-Fi recovery work** (source commits `30de8bf` and `74ee457
 in R29 (`8e01c2b`), and **R30** (source `d587983` R30 fixes + `cc56846` GUI binary/docs
 metadata) is synced in the R30 sync commit **`422291b`**, with docs/README/AUDIT updated in
 the R29/R30 docs commit. **R32** (source `c38a527`: GUI v3 device rewrite + `netrec-web` Web
-console + ctl/lock/init/NTP/tmpfs/partition fixes) is synced in **`R32_SYNC_SHA`**, followed
+console + ctl/lock/init/NTP/tmpfs/partition fixes) is synced in **`93bf3bd`**, followed
 by this docs/README/AUDIT update and a SHA-record follow-up. See §10.1 (R27/R28/R30) and
 §10.2 (R32).
 
@@ -474,7 +474,7 @@ by this docs/README/AUDIT update and a SHA-record follow-up. See §10.1 (R27/R28
 > `74ee457`; 25 files: 21 modified + 4 new test fixtures). R30 source-sync commit =
 > **`422291b`** (6 modified files + new `tests/fixtures/bin/sync`; R30 source
 > `d587983`/`cc56846`); R29/R30 docs commit = `07b8da2`. R32 source-sync commit =
-> **`R32_SYNC_SHA`** (source `c38a527`, GUI v3 / R32: 42 new files + 40 modified
+> **`93bf3bd`** (source `c38a527`, GUI v3 / R32: 42 new files + 40 modified
 > code/scripts, plus docs/README/AUDIT updates); the final commit only records this SHA so
 > it stays reachable. File lists below identify every touched path; file counts in
 > [AUDIT.md](AUDIT.md) are current for this commit (`232` files / `13` commits).
@@ -571,7 +571,7 @@ experimental and not verified against a real AP.
 ### 10.2 R32 GUI v3 / Web console follow-up (2026-12-19)
 
 Synced from source `c38a527` (commits `8068c20`..`c38a527` on the private GUI v3 branch) in
-the R32 source-sync commit **`R32_SYNC_SHA`**; full scope and sanitization are in
+the R32 source-sync commit **`93bf3bd`**; full scope and sanitization are in
 [AUDIT.md](AUDIT.md) §2.4 and [docs/gui-v3.md](docs/gui-v3.md).
 
 | Area | Change | Main files |
